@@ -11,12 +11,19 @@ export default function App() {
   const [authError, setAuthError] = useState('');
 
   async function loadRole(userId) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('profiles')
       .select('role')
       .eq('user_id', userId)
-      .single();
-    setRole(data?.role ?? 'viewer');
+      .maybeSingle();
+
+    if (error) {
+      console.error('Gagal membaca role profiles:', error);
+      setRole('viewer');
+      return;
+    }
+
+    setRole(data?.role === 'operator' ? 'operator' : 'viewer');
   }
 
   useEffect(() => {
