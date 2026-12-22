@@ -1,11 +1,11 @@
-import { supabase } from './supabaseClient';
+import { supabase } from "./supabaseClient";
 
 export async function fetchProductionLines() {
   const { data, error } = await supabase
-    .from('production_lines')
-    .select('*')
-    .order('machine_no', { ascending: true })
-    .order('line_no', { ascending: true });
+    .from("production_lines")
+    .select("*")
+    .order("machine_no", { ascending: true })
+    .order("line_no", { ascending: true });
 
   if (error) throw error;
   return data ?? [];
@@ -13,13 +13,13 @@ export async function fetchProductionLines() {
 
 export async function fetchProductionLogs({ lineCode, winderId, limit = 50 } = {}) {
   let query = supabase
-    .from('production_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
+    .from("production_logs")
+    .select("*")
+    .order("created_at", { ascending: false })
     .limit(limit);
 
-  if (lineCode) query = query.eq('line_code', lineCode);
-  if (winderId) query = query.eq('winder_id', winderId);
+  if (lineCode) query = query.eq("line_code", lineCode);
+  if (winderId) query = query.eq("winder_id", winderId);
 
   const { data, error } = await query;
   if (error) throw error;
@@ -28,12 +28,12 @@ export async function fetchProductionLogs({ lineCode, winderId, limit = 50 } = {
 
 export async function updateProductionLine(lineCode, payload) {
   const { data, error } = await supabase
-    .from('production_lines')
+    .from("production_lines")
     .update({
       ...payload,
       updated_at: new Date().toISOString(),
     })
-    .eq('line_code', lineCode)
+    .eq("line_code", lineCode)
     .select()
     .single();
 
@@ -42,12 +42,18 @@ export async function updateProductionLine(lineCode, payload) {
 }
 
 export function subscribeProductionLines(onChange) {
-  return supabase
-    .channel('production-lines-realtime')
+  const channel = supabase
+    .channel("production-lines-realtime")
     .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'production_lines' },
-      (payload) => onChange(payload)
+      "postgres_changes",
+      { event: "*", schema: "public", table: "production_lines" },
+      (payload) => {
+        if (typeof onChange === "function") onChange(payload);
+      }
     )
-    .subscribe();
+    .subscribe((status) => {
+      if (typeof onChange === "function") onChange(status);
+    });
+
+  return channel;
 }
