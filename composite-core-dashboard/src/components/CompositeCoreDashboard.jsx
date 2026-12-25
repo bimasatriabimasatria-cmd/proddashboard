@@ -8,7 +8,6 @@ import {
 } from "../lib/productionApi";
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   Clock,
   Download,
@@ -16,7 +15,6 @@ import {
   Factory,
   Gauge,
   RefreshCw,
-  RotateCcw,
   Search,
   TrendingDown,
   TrendingUp,
@@ -29,7 +27,6 @@ import {
   History,
   LayoutGrid,
   Table2,
-  Zap,
   ShieldAlert,
 } from "lucide-react";
 
@@ -131,6 +128,23 @@ function formatDateTimeId(dateInput) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(d);
+}
+
+function formatEtaDeltaHours(deltaHours) {
+  if (!Number.isFinite(deltaHours)) return null;
+  const absHours = Math.abs(deltaHours);
+  const totalMinutes = Math.round(absHours * 60);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  const clock = h > 0 ? `${h}j ${m}m` : `${m}m`;
+
+  if (totalMinutes <= 5) {
+    return { label: "ON-TIME", tone: "ok" };
+  }
+  if (deltaHours > 0) {
+    return { label: `+${clock} TELAT`, tone: "late" };
+  }
+  return { label: `-${clock} CEPAT`, tone: "early" };
 }
 
 // ============================================================================
@@ -246,6 +260,7 @@ function computeLineMetrics(line, nowMs = Date.now()) {
       progressPct,
       etaActualMs: null,
       etaSetMs: null,
+      etaDeltaHours: null,
       diagnosticType: line.status,
       diagnosticLabel:
         line.status === "COMPLETED"
@@ -287,6 +302,9 @@ function computeLineMetrics(line, nowMs = Date.now()) {
     ? checkMs + remainingMinutesSet * 60 * 1000
     : null;
 
+  const etaDeltaHours =
+    etaActualMs && etaSetMs ? (etaActualMs - etaSetMs) / (1000 * 3600) : null;
+
   let diagnosticType = "NORMAL";
   let diagnosticLabel = "ON RAIL";
   let diagnosticSeverity = "ok";
@@ -327,6 +345,7 @@ function computeLineMetrics(line, nowMs = Date.now()) {
     progressPct,
     etaActualMs,
     etaSetMs,
+    etaDeltaHours,
     diagnosticType,
     diagnosticLabel,
     diagnosticSeverity,
@@ -539,7 +558,8 @@ function MachineScorecardGrid({
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 p-4 sm:p-5">
       {groupedMachines.map((group) => {
-        const activeCount = group.lines.filter((l) => hasActiveMo(l)).length;
+        const activeLines = group.lines.filter((l) => hasActiveMo(l));
+        const activeCount = activeLines.length;
         const alertCount = group.lines.filter(
           (l) => l.metrics.diagnosticSeverity === "alert"
         ).length;
@@ -553,6 +573,16 @@ function MachineScorecardGrid({
         );
         const avgProgress =
           totalTarget > 0 ? Math.min(100, (totalMeter / totalTarget) * 100) : 0;
+
+        const rigAvgDelta =
+          activeLines.length > 0
+            ? activeLines.reduce(
+                (acc, l) => acc + Number(l.metrics.etaDeltaHours || 0),
+                0
+              ) / activeLines.length
+            : null;
+        const rigDeltaInfo =
+          rigAvgDelta !== null ? formatEtaDeltaHours(rigAvgDelta) : null;
 
         return (
           <div
@@ -573,11 +603,24 @@ function MachineScorecardGrid({
                     {group.machine}
                   </div>
                   <div>
-                    <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                    <div className="text-sm font-bold text-white flex flex-wrap items-center gap-1.5">
                       <span>Rig {group.machine}</span>
                       {alertCount > 0 && (
                         <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
                           {alertCount} ALERT
+                        </span>
+                      )}
+                      {rigDeltaInfo && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded border ${
+                            rigDeltaInfo.tone === "late"
+                              ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                              : rigDeltaInfo.tone === "early"
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                              : "bg-slate-800 text-slate-300 border-slate-700"
+                          }`}
+                        >
+                          AVG {rigDeltaInfo.label}
                         </span>
                       )}
                     </div>
@@ -600,6 +643,10 @@ function MachineScorecardGrid({
                   const active = hasActiveMo(row);
                   const m = row.metrics;
                   const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
+                  const deltaInfo =
+                    active && m.etaDeltaHours !== null
+                      ? formatEtaDeltaHours(m.etaDeltaHours)
+                      : null;
 
                   return (
                     <div
@@ -625,19 +672,34 @@ function MachineScorecardGrid({
                           </span>
                         </div>
 
-                        <span
-                          className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                            m.diagnosticSeverity === "alert"
-                              ? "bg-rose-500/20 text-rose-300"
-                              : m.diagnosticSeverity === "warn"
-                              ? "bg-amber-500/20 text-amber-300"
-                              : active
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : "bg-slate-800 text-slate-400"
-                          }`}
-                        >
-                          {active ? m.diagnosticLabel : statusLabel}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {deltaInfo && (
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                deltaInfo.tone === "late"
+                                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                                  : deltaInfo.tone === "early"
+                                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                                  : "bg-slate-800 text-slate-300 border-slate-700"
+                              }`}
+                            >
+                              {deltaInfo.label}
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                              m.diagnosticSeverity === "alert"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : m.diagnosticSeverity === "warn"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : active
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {active ? m.diagnosticLabel : statusLabel}
+                          </span>
+                        </div>
                       </div>
 
                       {active ? (
@@ -677,9 +739,7 @@ function MachineScorecardGrid({
                                 {m.variancePct.toFixed(1)}%
                               </strong>
                             </span>
-                            <span>
-                              Start {formatDateTimeId(row.startTime)}
-                            </span>
+                            <span>Start {formatDateTimeId(row.startTime)}</span>
                           </div>
 
                           <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
@@ -728,7 +788,7 @@ function MachineScorecardGrid({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 hover:text-slate-950 text-cyan-300 text-[11px] font-semibold transition"
                             >
                               <Plus className="w-3 h-3" />
-                              MO
+                              + MO
                             </button>
                           )
                         ) : (
@@ -1564,61 +1624,6 @@ export default function CompositeCoreDashboard({
     }
   };
 
-  const handleSimulateDrift = async () => {
-    if (!canEdit) return;
-    const nowIso = new Date().toISOString();
-    try {
-      setSaving(true);
-      for (let i = 0; i < lines.length; i += 1) {
-        const l = lines[i];
-        if (!hasActiveMo(l)) continue;
-        let nextMeter = l.currentMeter;
-        let nextNote = l.notes || "";
-        if (i % 3 === 0) {
-          nextMeter = Math.round(l.currentMeter * 1.16);
-          nextNote = "Simulasi counter over-hot (+16%)";
-        } else if (i % 4 === 0) {
-          nextMeter = Math.round(l.currentMeter * 0.84);
-          nextNote = "Simulasi slip / drift (-16%)";
-        }
-        await updateProductionLine(l.id, {
-          last_checked_at: nowIso,
-          current_meter: nextMeter,
-          extend_reason: nextNote,
-        });
-      }
-      await loadLines({ silent: true });
-      showToast("Simulasi drift tersimpan ke Supabase.");
-    } catch (err) {
-      showToast(`Gagal simulasi: ${formatSupabaseError(err)}`, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleResetTargets = async () => {
-    if (!canEdit) return;
-    try {
-      setSaving(true);
-      await Promise.all(
-        lines.map((l) =>
-          updateProductionLine(l.id, {
-            target_meter: DEFAULT_TARGET_METERS,
-            is_extended: false,
-            extend_meters: 0,
-            extend_reason: "Reset target normal",
-          })
-        )
-      );
-      await loadLines({ silent: true });
-      showToast("Target 15 line balik ke 7360 m.");
-    } catch (err) {
-      showToast(`Gagal reset: ${formatSupabaseError(err)}`, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleExportCsv = () => {
     const headers = [
       "Line_ID",
@@ -1638,6 +1643,7 @@ export default function CompositeCoreDashboard({
       "Target_Akhir",
       "ETA_Aktual",
       "ETA_Set",
+      "ETA_Delta_Hours",
       "Diagnostik",
       "Catatan",
     ];
@@ -1663,6 +1669,7 @@ export default function CompositeCoreDashboard({
         m.finalTargetMeter,
         active && m.etaActualMs ? new Date(m.etaActualMs).toISOString() : "-",
         active && m.etaSetMs ? new Date(m.etaSetMs).toISOString() : "-",
+        active && m.etaDeltaHours !== null ? m.etaDeltaHours.toFixed(2) : "-",
         `"${m.diagnosticLabel}"`,
         `"${(r.notes || "").replace(/"/g, '""')}"`,
       ].join(",");
@@ -1723,35 +1730,17 @@ export default function CompositeCoreDashboard({
               Sync
             </button>
             {canEdit && (
-              <>
-                <button
-                  onClick={() => {
-                    setNewMoLineId(lines[0]?.id || "M1-L1");
-                    setShowNewMoModal(true);
-                  }}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-400 hover:bg-emerald-300 text-slate-950 disabled:opacity-50"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Gas MO Baru
-                </button>
-                <button
-                  onClick={handleSimulateDrift}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 disabled:opacity-50"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  Inject Drift
-                </button>
-                <button
-                  onClick={handleResetTargets}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 disabled:opacity-50"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset 7360m
-                </button>
-              </>
+              <button
+                onClick={() => {
+                  setNewMoLineId(lines[0]?.id || "M1-L1");
+                  setShowNewMoModal(true);
+                }}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-400 hover:bg-emerald-300 text-slate-950 disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Gas MO Baru
+              </button>
             )}
             <button
               onClick={handleExportCsv}
@@ -1970,6 +1959,10 @@ export default function CompositeCoreDashboard({
                     const active = hasActiveMo(row);
                     const m = row.metrics;
                     const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
+                    const deltaInfo =
+                      active && m.etaDeltaHours !== null
+                        ? formatEtaDeltaHours(m.etaDeltaHours)
+                        : null;
 
                     return (
                       <tr key={row.id} className="hover:bg-slate-800/40">
@@ -2100,6 +2093,19 @@ export default function CompositeCoreDashboard({
                               <div className="text-[11px] text-slate-500">
                                 Set: {m.etaSetMs ? formatDateTimeId(m.etaSetMs) : "-"}
                               </div>
+                              {deltaInfo && (
+                                <div
+                                  className={`text-[10px] font-bold ${
+                                    deltaInfo.tone === "late"
+                                      ? "text-rose-400"
+                                      : deltaInfo.tone === "early"
+                                      ? "text-emerald-400"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  {deltaInfo.label}
+                                </div>
+                              )}
                             </>
                           ) : (
                             <span className="text-slate-600">-</span>
@@ -2247,7 +2253,7 @@ export default function CompositeCoreDashboard({
           <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
           <div className="font-mono">
             <strong className="text-slate-200">TELEMETRY RULE:</strong>{" "}
-            Supabase Realtime + 60s pulse • W1–W10 • Anti-duplikat MO aktif & arsip.
+            Supabase Realtime + 60s pulse • W1–W10 • ETA Delta badge • Anti-duplikat MO aktif & arsip.
           </div>
         </footer>
       </main>
