@@ -1059,7 +1059,15 @@ export default function CompositeCoreDashboard({
         if (Array.isArray(rows) && rows.length > 0) {
           setLines(rows.map(mapDbRowToUiLine));
         }
-        setMoHistory(Array.isArray(historyRows) ? historyRows : []);
+        const dedupedHistory = [];
+        const seenMo = new Set();
+        for (const item of Array.isArray(historyRows) ? historyRows : []) {
+          const key = normalizeMo(item.mo_number) || `id-${item.id}`;
+          if (seenMo.has(key)) continue;
+          seenMo.add(key);
+          dedupedHistory.push(item);
+        }
+        setMoHistory(dedupedHistory);
       } catch (err) {
         console.error("Gagal memuat data Supabase:", formatSupabaseError(err), err);
         if (!silent) {
@@ -1187,6 +1195,20 @@ export default function CompositeCoreDashboard({
   const handleCompleteMo = async (row) => {
     if (!canEdit) return;
     const labelMo = row.moNumber || "(tanpa nomor MO)";
+
+    if (row.moNumber) {
+      const dupErr = findDuplicateMoError({
+        moNumber: row.moNumber,
+        currentLineId: row.id,
+        lines: [],
+        moHistory,
+      });
+      if (dupErr) {
+        showToast(`Dibatalkan: ${dupErr}`, "error");
+        return;
+      }
+    }
+
     const ok = window.confirm(
       `Tandai MO ${labelMo} pada ${row.id} (${row.winderId}) sebagai SELESAI?\nLine lain pada winder yang sama tidak akan diubah.`
     );
@@ -1196,7 +1218,7 @@ export default function CompositeCoreDashboard({
     try {
       setSaving(true);
       await recordMoHistory({
-        mo_number: row.moNumber || `MO-${row.id}-${Date.now()}`,
+        mo_number: row.moNumber ? row.moNumber.trim() : `MO-${row.id}-${Date.now()}`,
         unit_label: row.id,
         linked_codes: [row.id],
         winder_id: row.winderId,
@@ -1241,7 +1263,7 @@ export default function CompositeCoreDashboard({
       console.error("Gagal selesaikan MO:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
-          ? `Nomor MO "${labelMo}" sudah ada di Riwayat MO Selesai.`
+          ? `Nomor MO "${labelMo}" sudah ada di Riwayat MO Selesai (arsip dibatalkan).`
           : formatSupabaseError(err);
       showToast(`Gagal selesaikan MO: ${msg}`, "error");
     } finally {
@@ -1825,7 +1847,7 @@ export default function CompositeCoreDashboard({
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              + MO
+                              MO
                             </button>
                           )
                         ) : (
@@ -1854,7 +1876,7 @@ export default function CompositeCoreDashboard({
             <div>
               <h2 className="text-base font-bold">Riwayat MO Selesai</h2>
               <p className="text-xs text-slate-500">
-                Arsip otomatis dari tabel <code>mo_history</code> per line saat operator menandai MO selesai.
+                Arsip otomatis dari tabel <code>mo_history</code> per line (unik per nomor MO).
               </p>
             </div>
           </div>
@@ -1921,7 +1943,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, <code>started_at</code> aman terhadap constraint <code>NOT NULL</code>, dan validasi keunikan MO.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, deduplikasi riwayat <code>mo_history</code>, dan validasi keunikan MO.
           </div>
         </footer>
       </main>
