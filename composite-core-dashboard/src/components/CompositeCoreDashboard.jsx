@@ -1566,7 +1566,7 @@ export default function CompositeCoreDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "MO unik per line (L2 & L3 bisa beda MO). Line STANDBY hanya bisa klik + MO."
+                  ? "MO unik per line (L2 & L3 bisa beda MO). Line STANDBY hanya bisa klik MO."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1803,7 +1803,7 @@ export default function CompositeCoreDashboard({
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              + MO
+                              MO
                             </button>
                           )
                         ) : (
