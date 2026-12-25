@@ -150,23 +150,18 @@ function createSeedData() {
 }
 
 // ============================================================================
-// PERHITUNGAN METRIK PRODUKSI PER LINE / UNIT GABUNGAN
+// PERHITUNGAN METRIK PRODUKSI PER LINE
 // ============================================================================
 function computeLineMetrics(line) {
   const startMs = new Date(line.startTime).getTime();
   const checkMs = new Date(line.checkTime).getTime();
   const elapsedMinutes = Math.max(1, (checkMs - startMs) / (1000 * 60));
-  const laneCount =
-    Array.isArray(line.linkedCodes) && line.linkedCodes.length > 0
-      ? line.linkedCodes.length
-      : 1;
 
   const speedSetMpm = inchPerMinToMeterPerMin(line.speedSetInch);
-  const expectedMeterAtCheck = speedSetMpm * elapsedMinutes * laneCount;
+  const expectedMeterAtCheck = speedSetMpm * elapsedMinutes;
 
-  const actualMpmTotal = line.currentMeter / elapsedMinutes;
-  const actualMpmPerLane = actualMpmTotal / laneCount;
-  const actualIpm = meterPerMinToInchPerMin(actualMpmPerLane);
+  const actualMpm = line.currentMeter / elapsedMinutes;
+  const actualIpm = meterPerMinToInchPerMin(actualMpm);
 
   const variancePct =
     expectedMeterAtCheck > 0
@@ -182,15 +177,13 @@ function computeLineMetrics(line) {
       : 0;
 
   const remainingMinutesActual =
-    actualMpmTotal > 0 ? remainingMeter / actualMpmTotal : Infinity;
+    actualMpm > 0 ? remainingMeter / actualMpm : Infinity;
   const etaActualMs = Number.isFinite(remainingMinutesActual)
     ? checkMs + remainingMinutesActual * 60 * 1000
     : null;
 
   const remainingMinutesSet =
-    speedSetMpm * laneCount > 0
-      ? remainingMeter / (speedSetMpm * laneCount)
-      : Infinity;
+    speedSetMpm > 0 ? remainingMeter / speedSetMpm : Infinity;
   const etaSetMs = Number.isFinite(remainingMinutesSet)
     ? checkMs + remainingMinutesSet * 60 * 1000
     : null;
@@ -235,7 +228,7 @@ function computeLineMetrics(line) {
     elapsedHours: elapsedMinutes / 60,
     speedSetMpm,
     expectedMeterAtCheck,
-    actualMpm: actualMpmPerLane,
+    actualMpm,
     actualIpm,
     variancePct,
     finalTargetMeter,
@@ -259,7 +252,8 @@ function EtaComparisonChart({ rows }) {
   const now = Date.now();
 
   const chartData = activeRows.map((r) => ({
-    id: r.displayId,
+    id: r.id,
+    moNumber: r.moNumber,
     actualHoursFromNow: Math.max(
       0,
       (r.metrics.etaActualMs - now) / (1000 * 3600)
@@ -277,7 +271,7 @@ function EtaComparisonChart({ rows }) {
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Perbandingan Sisa Waktu ETA (Jam dari Sekarang)
+            Perbandingan Sisa Waktu ETA per Line (Jam dari Sekarang)
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             ETA Aktual (kecepatan rata-rata meter) vs ETA Set (54 / 42 in/min)
@@ -304,8 +298,13 @@ function EtaComparisonChart({ rows }) {
           return (
             <div key={d.id} className="text-xs">
               <div className="flex items-center justify-between mb-1">
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 w-20">
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
                   {d.id}
+                  {d.moNumber ? (
+                    <span className="ml-1.5 font-sans font-normal text-indigo-600 dark:text-indigo-400">
+                      ({d.moNumber})
+                    </span>
+                  ) : null}
                 </span>
                 <span className="text-slate-500 dark:text-slate-400">
                   Aktual:{" "}
@@ -387,7 +386,7 @@ function MachineVarianceChart({ rows }) {
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
                   Mesin {s.machine}{" "}
                   <span className="text-slate-400 font-normal">
-                    ({s.count} unit aktif)
+                    ({s.count} line aktif)
                   </span>
                 </span>
                 <span className="font-mono text-slate-600 dark:text-slate-300">
@@ -441,13 +440,9 @@ function MachineVarianceChart({ rows }) {
 }
 
 // ============================================================================
-// KOMPONEN MODAL EDIT LINE / UNIT GABUNGAN
+// KOMPONEN MODAL EDIT LINE
 // ============================================================================
 function EditLineModal({ line, isSaving, onClose, onSave }) {
-  const isCombined =
-    Array.isArray(line.linkedCodes) && line.linkedCodes.length > 1;
-  const divisor = isCombined ? line.linkedCodes.length : 1;
-
   const [form, setForm] = useState(() => ({
     moNumber: line.moNumber || "",
     status: STATUS_OPTIONS.includes(line.status) ? line.status : "RUNNING",
@@ -505,13 +500,10 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Update Data Produksi — {line.displayId}
+              Update Data Produksi — {line.id}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Mesin {line.machine} • Winder {line.winderId}
-              {isCombined
-                ? ` • Menyimpan ke ${line.linkedCodes.join(" & ")} (dibagi ${divisor})`
-                : ""}
+              Mesin {line.machine} • Line {line.line} • Winder {line.winderId}
             </p>
           </div>
           <button
@@ -533,7 +525,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Nomor MO Aktif
+                Nomor MO Aktif Line Ini
               </label>
               <input
                 type="text"
@@ -611,7 +603,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Meter Saat Ini (m){isCombined ? " — Total L2+L3" : ""}
+                Meter Saat Ini (m)
               </label>
               <input
                 type="number"
@@ -628,7 +620,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Meter Target Normal (m){isCombined ? " — Total L2+L3" : ""}
+                Meter Target Normal (m)
               </label>
               <input
                 type="number"
@@ -714,11 +706,11 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 }
 
 // ============================================================================
-// KOMPONEN MODAL INPUT MO BARU
+// KOMPONEN MODAL INPUT MO BARU (PER LINE: L1, L2, L3)
 // ============================================================================
-function NewMoModal({ units, initialUnit, isSaving, onClose, onSubmit }) {
+function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
   const [form, setForm] = useState(() => ({
-    displayId: initialUnit || units[0]?.displayId || "M1-L1",
+    lineCode: initialLineId || lines[0]?.id || "M1-L1",
     moNumber: "",
     targetMeter: DEFAULT_TARGET_METERS,
     speedSetInch: 54,
@@ -745,7 +737,7 @@ function NewMoModal({ units, initialUnit, isSaving, onClose, onSubmit }) {
     }
 
     onSubmit({
-      displayId: form.displayId,
+      lineCode: form.lineCode,
       moNumber: form.moNumber.trim(),
       targetMeter: target,
       speedSetInch: Number(form.speedSetInch),
@@ -760,10 +752,10 @@ function NewMoModal({ units, initialUnit, isSaving, onClose, onSubmit }) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Input MO Baru
+              Input MO Baru per Line
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Mulai produksi baru (meter awal 0, status RUNNING)
+              Line 2 & Line 3 bisa memakai MO berbeda meskipun berbagi winder
             </p>
           </div>
           <button
@@ -784,18 +776,16 @@ function NewMoModal({ units, initialUnit, isSaving, onClose, onSubmit }) {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1">Unit</label>
+              <label className="block text-xs font-semibold mb-1">Line</label>
               <select
-                value={form.displayId}
-                onChange={(e) =>
-                  setForm({ ...form, displayId: e.target.value })
-                }
+                value={form.lineCode}
+                onChange={(e) => setForm({ ...form, lineCode: e.target.value })}
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
               >
-                {units.map((u) => (
-                  <option key={u.displayId} value={u.displayId}>
-                    {u.displayId} ({u.status}
-                    {u.moNumber ? ` • ${u.moNumber}` : ""})
+                {lines.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.id} ({l.status}
+                    {l.moNumber ? ` • ${l.moNumber}` : ""})
                   </option>
                 ))}
               </select>
@@ -923,7 +913,7 @@ export default function CompositeCoreDashboard({
   const [searchQuery, setSearchQuery] = useState("");
   const [editingLine, setEditingLine] = useState(null);
   const [showNewMoModal, setShowNewMoModal] = useState(false);
-  const [newMoUnit, setNewMoUnit] = useState("M1-L1");
+  const [newMoLineId, setNewMoLineId] = useState("M1-L1");
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = "ok") => {
@@ -977,86 +967,15 @@ export default function CompositeCoreDashboard({
     };
   }, [loadLines]);
 
-  const displayRows = useMemo(() => {
-    const rows = [];
-
-    for (const m of MACHINES) {
-      const l1 = lines.find((r) => r.machine === m && r.line === 1);
-      if (l1) {
-        const unit = {
-          ...l1,
-          displayId: l1.id,
-          linkedCodes: [l1.id],
-        };
-        rows.push({ ...unit, metrics: computeLineMetrics(unit) });
-      }
-
-      const l2 = lines.find((r) => r.machine === m && r.line === 2);
-      const l3 = lines.find((r) => r.machine === m && r.line === 3);
-      const members = [l2, l3].filter(Boolean);
-
-      if (members.length > 0) {
-        const primary = l2 || l3;
-        const count = members.length;
-        const combinedStatus = members.some((x) => x.status === "RUNNING")
-          ? "RUNNING"
-          : primary.status;
-        const avgSpeedSet =
-          members.reduce((acc, x) => acc + Number(x.speedSetInch || 54), 0) /
-          count;
-        const combinedMeter = members.reduce(
-          (acc, x) => acc + Number(x.currentMeter || 0),
-          0
-        );
-        const combinedTarget = members.reduce(
-          (acc, x) => acc + Number(x.targetMeter || DEFAULT_TARGET_METERS),
-          0
-        );
-        const extendEnabled = members.some((x) => Boolean(x.extendEnabled));
-        const combinedExtendMeters = members.reduce(
-          (acc, x) => acc + (x.extendEnabled ? Number(x.extendMeters || 0) : 0),
-          0
-        );
-        const latestCheck = members.reduce(
-          (acc, x) =>
-            new Date(x.checkTime) > new Date(acc) ? x.checkTime : acc,
-          primary.checkTime
-        );
-        const moNumber = l2?.moNumber || l3?.moNumber || "";
-        const notes =
-          l2?.notes && l3?.notes && l2.notes !== l3.notes
-            ? `L2: ${l2.notes} | L3: ${l3.notes}`
-            : l2?.notes || l3?.notes || "";
-
-        const unit = {
-          ...primary,
-          id: primary.id,
-          displayId: `${m}-L2/3`,
-          line: 2,
-          winderId: primary.winderId || `${m}-W23`,
-          isSharedWinder: true,
-          moNumber,
-          status: combinedStatus,
-          speedSetInch: avgSpeedSet,
-          checkTime: latestCheck,
-          currentMeter: combinedMeter,
-          targetMeter: combinedTarget,
-          extendEnabled,
-          extendMeters: combinedExtendMeters,
-          notes,
-          linkedCodes: members.map((x) => x.id),
-        };
-        rows.push({ ...unit, metrics: computeLineMetrics(unit) });
-      }
-    }
-
-    return rows;
-  }, [lines]);
+  const enrichedLines = useMemo(
+    () => lines.map((line) => ({ ...line, metrics: computeLineMetrics(line) })),
+    [lines]
+  );
 
   const kpis = useMemo(() => {
-    const activeRows = displayRows.filter((r) => r.status === "RUNNING");
-    const validEtas = activeRows
-      .map((r) => ({ id: r.displayId, eta: r.metrics.etaActualMs }))
+    const activeLines = enrichedLines.filter((r) => r.status === "RUNNING");
+    const validEtas = activeLines
+      .map((r) => ({ id: r.id, eta: r.metrics.etaActualMs }))
       .filter((x) => x.eta !== null);
 
     validEtas.sort((a, b) => a.eta - b.eta);
@@ -1064,27 +983,27 @@ export default function CompositeCoreDashboard({
     const latest = validEtas[validEtas.length - 1] || null;
 
     const avgVariance =
-      activeRows.length > 0
-        ? activeRows.reduce((acc, r) => acc + r.metrics.variancePct, 0) /
-          activeRows.length
+      activeLines.length > 0
+        ? activeLines.reduce((acc, r) => acc + r.metrics.variancePct, 0) /
+          activeLines.length
         : 0;
 
-    const anomalyCount = displayRows.filter(
+    const anomalyCount = enrichedLines.filter(
       (r) => r.metrics.diagnosticSeverity === "alert"
     ).length;
 
     return {
-      activeCount: activeRows.length,
-      totalCount: displayRows.length,
+      activeCount: activeLines.length,
+      totalCount: enrichedLines.length,
       earliest,
       latest,
       avgVariance,
       anomalyCount,
     };
-  }, [displayRows]);
+  }, [enrichedLines]);
 
-  const filteredRows = useMemo(() => {
-    return displayRows.filter((r) => {
+  const filteredLines = useMemo(() => {
+    return enrichedLines.filter((r) => {
       if (machineFilter !== "ALL" && r.machine !== machineFilter) return false;
       if (diagFilter === "ALERT" && r.metrics.diagnosticSeverity !== "alert")
         return false;
@@ -1092,16 +1011,15 @@ export default function CompositeCoreDashboard({
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const match =
-          r.displayId.toLowerCase().includes(q) ||
+          r.id.toLowerCase().includes(q) ||
           (r.moNumber || "").toLowerCase().includes(q) ||
-          r.linkedCodes.some((c) => c.toLowerCase().includes(q)) ||
           r.winderId.toLowerCase().includes(q) ||
           (r.notes || "").toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [displayRows, machineFilter, diagFilter, searchQuery]);
+  }, [enrichedLines, machineFilter, diagFilter, searchQuery]);
 
   const handleSaveLine = async (updated) => {
     if (!canEdit) {
@@ -1109,30 +1027,12 @@ export default function CompositeCoreDashboard({
       return;
     }
 
-    const targets =
-      Array.isArray(updated.linkedCodes) && updated.linkedCodes.length > 0
-        ? updated.linkedCodes
-        : [updated.id];
-    const divisor = targets.length;
-
     try {
       setSaving(true);
-      const perLinePayload = mapUiLineToDbPayload({
-        ...updated,
-        currentMeter: Number(updated.currentMeter) / divisor,
-        targetMeter: Number(updated.targetMeter) / divisor,
-        extendMeters: updated.extendEnabled
-          ? Number(updated.extendMeters || 0) / divisor
-          : 0,
-      });
-
-      await Promise.all(
-        targets.map((code) => updateProductionLine(code, perLinePayload))
-      );
-
+      await updateProductionLine(updated.id, mapUiLineToDbPayload(updated));
       await loadLines({ silent: true });
       setEditingLine(null);
-      showToast(`Data ${updated.displayId} tersimpan ke Supabase.`);
+      showToast(`Data ${updated.id} tersimpan ke Supabase.`);
     } catch (err) {
       console.error("Gagal simpan ke Supabase:", err);
       showToast(`Gagal simpan: ${err.message}`, "error");
@@ -1145,7 +1045,7 @@ export default function CompositeCoreDashboard({
     if (!canEdit) return;
     const labelMo = row.moNumber || "(tanpa nomor MO)";
     const ok = window.confirm(
-      `Tandai MO ${labelMo} pada ${row.displayId} sebagai SELESAI?\nData akan diarsipkan ke riwayat MO, meter di-reset ke 0, dan status menjadi PAUSED (menunggu MO baru).`
+      `Tandai MO ${labelMo} pada ${row.id} sebagai SELESAI?\nLine lain pada winder yang sama tidak akan diubah.`
     );
     if (!ok) return;
 
@@ -1153,9 +1053,9 @@ export default function CompositeCoreDashboard({
     try {
       setSaving(true);
       await recordMoHistory({
-        mo_number: row.moNumber || `MO-${row.displayId}-${nowIso.slice(0, 10)}`,
-        unit_label: row.displayId,
-        linked_codes: row.linkedCodes,
+        mo_number: row.moNumber || `MO-${row.id}-${nowIso.slice(0, 10)}`,
+        unit_label: row.id,
+        linked_codes: [row.id],
         winder_id: row.winderId,
         set_speed_ipm: Number(row.speedSetInch),
         total_meter: Number(row.currentMeter),
@@ -1165,23 +1065,19 @@ export default function CompositeCoreDashboard({
         notes: row.notes || "MO selesai",
       });
 
-      await Promise.all(
-        row.linkedCodes.map((code) =>
-          updateProductionLine(code, {
-            status: "PAUSED",
-            mo_number: null,
-            current_meter: 0,
-            is_extended: false,
-            extend_meters: 0,
-            finished_at: nowIso,
-            last_checked_at: nowIso,
-            extend_reason: "MO selesai - menunggu MO baru",
-          })
-        )
-      );
+      await updateProductionLine(row.id, {
+        status: "PAUSED",
+        mo_number: null,
+        current_meter: 0,
+        is_extended: false,
+        extend_meters: 0,
+        finished_at: nowIso,
+        last_checked_at: nowIso,
+        extend_reason: "MO selesai - menunggu MO baru",
+      });
 
       await loadLines({ silent: true });
-      showToast(`MO pada ${row.displayId} selesai & diarsipkan.`);
+      showToast(`MO pada ${row.id} selesai & diarsipkan.`);
     } catch (err) {
       console.error("Gagal selesaikan MO:", err);
       showToast(`Gagal selesaikan MO: ${err.message}`, "error");
@@ -1191,39 +1087,34 @@ export default function CompositeCoreDashboard({
   };
 
   const handleStartNewMo = async ({
-    displayId,
+    lineCode,
     moNumber,
     targetMeter,
     speedSetInch,
     startTime,
     notes,
   }) => {
-    const targetRow = displayRows.find((r) => r.displayId === displayId);
-    if (!targetRow || !canEdit) return;
+    if (!canEdit) return;
 
-    const divisor = targetRow.linkedCodes.length;
     try {
       setSaving(true);
-      await Promise.all(
-        targetRow.linkedCodes.map((code) =>
-          updateProductionLine(code, {
-            status: "RUNNING",
-            mo_number: moNumber,
-            set_speed_ipm: Number(speedSetInch),
-            started_at: startTime,
-            last_checked_at: startTime,
-            current_meter: 0,
-            target_meter: Number(targetMeter) / divisor,
-            is_extended: false,
-            extend_meters: 0,
-            finished_at: null,
-            extend_reason: notes || `MO ${moNumber} dimulai`,
-          })
-        )
-      );
+      await updateProductionLine(lineCode, {
+        status: "RUNNING",
+        mo_number: moNumber,
+        set_speed_ipm: Number(speedSetInch),
+        started_at: startTime,
+        last_checked_at: startTime,
+        current_meter: 0,
+        target_meter: Number(targetMeter),
+        is_extended: false,
+        extend_meters: 0,
+        finished_at: null,
+        extend_reason: notes || `MO ${moNumber} dimulai`,
+      });
+
       await loadLines({ silent: true });
       setShowNewMoModal(false);
-      showToast(`MO ${moNumber} dimulai pada ${displayId}.`);
+      showToast(`MO ${moNumber} dimulai pada ${lineCode}.`);
     } catch (err) {
       console.error("Gagal mulai MO baru:", err);
       showToast(`Gagal mulai MO: ${err.message}`, "error");
@@ -1278,7 +1169,7 @@ export default function CompositeCoreDashboard({
         )
       );
       await loadLines({ silent: true });
-      showToast("Target seluruh line di-reset ke 7360 m di Supabase.");
+      showToast("Target 15 line di-reset ke 7360 m di Supabase.");
     } catch (err) {
       showToast(`Gagal reset: ${err.message}`, "error");
     } finally {
@@ -1288,10 +1179,10 @@ export default function CompositeCoreDashboard({
 
   const handleExportCsv = () => {
     const headers = [
-      "Unit_ID",
+      "Line_ID",
       "MO_Aktif",
-      "Line_Terkait",
       "Mesin",
+      "Line",
       "Winder_ID",
       "Status",
       "Speed_Set_in_min",
@@ -1308,13 +1199,13 @@ export default function CompositeCoreDashboard({
       "Catatan",
     ];
 
-    const rowsCsv = displayRows.map((r) => {
+    const rowsCsv = enrichedLines.map((r) => {
       const m = r.metrics;
       return [
-        r.displayId,
+        r.id,
         `"${(r.moNumber || "").replace(/"/g, '""')}"`,
-        `"${r.linkedCodes.join(" + ")}"`,
         r.machine,
+        r.line,
         r.winderId,
         r.status,
         r.speedSetInch,
@@ -1372,7 +1263,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 10 Unit Monitoring (L1 & L2/3 Gabungan)
+                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line (MO terpisah per line, winder sharing di L2 & L3)
               </p>
             </div>
           </div>
@@ -1391,7 +1282,7 @@ export default function CompositeCoreDashboard({
               <>
                 <button
                   onClick={() => {
-                    setNewMoUnit(displayRows[0]?.displayId || "M1-L1");
+                    setNewMoLineId(lines[0]?.id || "M1-L1");
                     setShowNewMoModal(true);
                   }}
                   disabled={saving}
@@ -1453,14 +1344,14 @@ export default function CompositeCoreDashboard({
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>Total Unit Aktif</span>
+              <span>Total Line Aktif</span>
               <Activity className="w-4 h-4 text-indigo-600" />
             </div>
             <div className="text-2xl font-bold">
-              {kpis.activeCount} / {kpis.totalCount} Unit
+              {kpis.activeCount} / {kpis.totalCount} Line
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              L1 mandiri & L2/3 digabung per mesin
+              10 Winder terpasang (L2 & L3 sharing)
             </p>
           </div>
 
@@ -1505,25 +1396,25 @@ export default function CompositeCoreDashboard({
               {kpis.anomalyCount} Peringatan
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Alert variansi ≥12% pada unit aktif
+              Alert variansi ≥12% pada line aktif
             </p>
           </div>
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <EtaComparisonChart rows={displayRows} />
-          <MachineVarianceChart rows={displayRows} />
+          <EtaComparisonChart rows={enrichedLines} />
+          <MachineVarianceChart rows={enrichedLines} />
         </section>
 
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <div>
               <h2 className="text-base font-bold">
-                Monitoring Detail 5 Mesin (L1 & L2/3 Gabungan)
+                Monitoring Detail 5 Mesin × 3 Line (15 Line)
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "Klik Edit untuk update, Selesai untuk arsip MO, atau + MO untuk mulai MO baru."
+                  ? "MO dikelola terpisah per line (L2 & L3 bisa beda MO). Klik Edit, Selesai, atau + MO."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1535,7 +1426,7 @@ export default function CompositeCoreDashboard({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari MO, M1-L1, L2/3..."
+                  placeholder="Cari MO, M1-L1, W2..."
                   className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48"
                 />
               </div>
@@ -1572,7 +1463,7 @@ export default function CompositeCoreDashboard({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                  <th className="py-3 px-3 font-semibold">Unit & MO</th>
+                  <th className="py-3 px-3 font-semibold">Line & MO</th>
                   <th className="py-3 px-3 font-semibold">Status & Winder</th>
                   <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
                   <th className="py-3 px-3 font-semibold">Meter / Target</th>
@@ -1585,15 +1476,22 @@ export default function CompositeCoreDashboard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredRows.map((row) => {
+                {filteredLines.map((row) => {
                   const m = row.metrics;
                   return (
                     <tr
-                      key={row.displayId}
+                      key={row.id}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                     >
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="font-mono font-bold">{row.displayId}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold">{row.id}</span>
+                          {row.isSharedWinder && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                              Sharing
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
                           {row.moNumber || "Belum ada MO"}
                         </div>
@@ -1716,7 +1614,7 @@ export default function CompositeCoreDashboard({
                             ) : (
                               <button
                                 onClick={() => {
-                                  setNewMoUnit(row.displayId);
+                                  setNewMoLineId(row.id);
                                   setShowNewMoModal(true);
                                 }}
                                 disabled={saving}
@@ -1748,7 +1646,7 @@ export default function CompositeCoreDashboard({
             <div>
               <h2 className="text-base font-bold">Riwayat MO Selesai</h2>
               <p className="text-xs text-slate-500">
-                Arsip otomatis dari tabel <code>mo_history</code> saat operator menandai MO selesai.
+                Arsip otomatis dari tabel <code>mo_history</code> per line saat operator menandai MO selesai.
               </p>
             </div>
           </div>
@@ -1758,7 +1656,7 @@ export default function CompositeCoreDashboard({
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <th className="py-2.5 px-3 font-semibold">No. MO</th>
-                  <th className="py-2.5 px-3 font-semibold">Unit</th>
+                  <th className="py-2.5 px-3 font-semibold">Line</th>
                   <th className="py-2.5 px-3 font-semibold">Meter / Target</th>
                   <th className="py-2.5 px-3 font-semibold">Speed Set</th>
                   <th className="py-2.5 px-3 font-semibold">Selesai</th>
@@ -1809,7 +1707,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Data 15 line di <code>production_lines</code> digabung menjadi 10 unit monitoring di UI (L1 & L2/3), disinkronkan via Realtime, dan riwayat MO selesai disimpan ke <code>mo_history</code>.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> (L2 & L3 tetap bertanda <code>Sharing</code>), disinkronkan via Realtime, dan riwayat MO selesai disimpan per line ke <code>mo_history</code>.
           </div>
         </footer>
       </main>
@@ -1825,8 +1723,8 @@ export default function CompositeCoreDashboard({
 
       {showNewMoModal && canEdit && (
         <NewMoModal
-          units={displayRows}
-          initialUnit={newMoUnit}
+          lines={lines}
+          initialLineId={newMoLineId}
           isSaving={saving}
           onClose={() => setShowNewMoModal(false)}
           onSubmit={handleStartNewMo}
