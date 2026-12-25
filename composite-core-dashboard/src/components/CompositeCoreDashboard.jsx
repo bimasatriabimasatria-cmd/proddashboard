@@ -35,8 +35,12 @@ import {
 const INCH_TO_METER = 0.0254;
 const DEFAULT_TARGET_METERS = 7360;
 const SPEED_OPTIONS = [54, 42]; // inch / menit
-const STATUS_OPTIONS = ["RUNNING", "PAUSED", "MAINTENANCE", "COMPLETED"];
+const STATUS_OPTIONS = ["RUNNING", "STANDBY", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
+
+function hasActiveMo(line) {
+  return line.status === "RUNNING" && Boolean(String(line.moNumber || "").trim());
+}
 
 function getWinderCode(machineNo, lineNo) {
   const m = Number(machineNo);
@@ -97,6 +101,7 @@ function meterPerMinToInchPerMin(meterPerMin) {
 }
 
 function toDatetimeLocalValue(dateInput) {
+  if (!dateInput) return "";
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return "";
   const pad = (n) => String(n).padStart(2, "0");
@@ -126,8 +131,10 @@ function mapDbRowToUiLine(row) {
   const machineNum = Number(rawMachine) || 1;
   const machine = `M${machineNum}`;
   const isSharedWinder = lineNo === 2 || lineNo === 3;
-  const rawStatus = String(row.status || "RUNNING").toUpperCase();
-  const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
+  const rawStatus = String(row.status || "STANDBY").toUpperCase();
+  const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "STANDBY";
+  const moNumber = row.mo_number || "";
+  const active = status === "RUNNING" && Boolean(moNumber.trim());
 
   return {
     id: row.line_code,
@@ -135,16 +142,16 @@ function mapDbRowToUiLine(row) {
     line: lineNo,
     winderId: normalizeWinderId(row.winder_id, machineNum, lineNo),
     isSharedWinder,
-    moNumber: row.mo_number || "",
+    moNumber,
     status,
-    speedSetInch: Number(row.set_speed_ipm ?? 54),
-    startTime: row.started_at || new Date().toISOString(),
-    checkTime: row.last_checked_at || new Date().toISOString(),
-    currentMeter: Number(row.current_meter ?? 0),
+    speedSetInch: active ? Number(row.set_speed_ipm ?? 54) : null,
+    startTime: active ? row.started_at || null : null,
+    checkTime: active ? row.last_checked_at || null : null,
+    currentMeter: active ? Number(row.current_meter ?? 0) : 0,
     targetMeter: Number(row.target_meter ?? DEFAULT_TARGET_METERS),
-    extendEnabled: Boolean(row.is_extended),
-    extendMeters: Number(row.extend_meters ?? 0),
-    notes: row.extend_reason || row.notes || "",
+    extendEnabled: active ? Boolean(row.is_extended) : false,
+    extendMeters: active ? Number(row.extend_meters ?? 0) : 0,
+    notes: active ? row.extend_reason || row.notes || "" : "",
     updatedAt: row.updated_at || null,
   };
 }
@@ -158,11 +165,11 @@ function mapUiLineToDbPayload(updated) {
     mo_number: updated.moNumber ? updated.moNumber.trim() : null,
     winder_id: normalizeWinderId(updated.winderId, machineNum, updated.line),
     status,
-    set_speed_ipm: Number(updated.speedSetInch),
-    started_at: updated.startTime,
-    last_checked_at: updated.checkTime,
-    current_meter: Number(updated.currentMeter),
-    target_meter: Number(updated.targetMeter),
+    set_speed_ipm: updated.speedSetInch ? Number(updated.speedSetInch) : 54,
+    started_at: updated.startTime || null,
+    last_checked_at: updated.checkTime || null,
+    current_meter: Number(updated.currentMeter ?? 0),
+    target_meter: Number(updated.targetMeter ?? DEFAULT_TARGET_METERS),
     is_extended: Boolean(updated.extendEnabled),
     extend_meters: updated.extendEnabled ? Number(updated.extendMeters || 0) : 0,
     extend_reason: updated.notes || null,
@@ -170,8 +177,6 @@ function mapUiLineToDbPayload(updated) {
 }
 
 function createSeedData() {
-  const now = Date.now();
-  const hour = 3600 * 1000;
   const rows = [];
 
   MACHINES.forEach((machine, mIdx) => {
@@ -185,10 +190,10 @@ function createSeedData() {
         winderId: getWinderCode(machineNum, line),
         isSharedWinder,
         moNumber: "",
-        status: "RUNNING",
-        speedSetInch: mIdx % 2 === 0 ? 54 : 42,
-        startTime: new Date(now - 60 * hour).toISOString(),
-        checkTime: new Date(now - 1 * hour).toISOString(),
+        status: "STANDBY",
+        speedSetInch: null,
+        startTime: null,
+        checkTime: null,
         currentMeter: 0,
         targetMeter: DEFAULT_TARGET_METERS,
         extendEnabled: false,
@@ -206,6 +211,40 @@ function createSeedData() {
 // PERHITUNGAN METRIK PRODUKSI PER LINE
 // ============================================================================
 function computeLineMetrics(line) {
+  const active = hasActiveMo(line);
+  const finalTargetMeter =
+    Number(line.targetMeter || DEFAULT_TARGET_METERS) +
+    (line.extendEnabled ? Number(line.extendMeters || 0) : 0);
+  const remainingMeter = Math.max(0, finalTargetMeter - Number(line.currentMeter || 0));
+  const progressPct =
+    finalTargetMeter > 0
+      ? Math.min(100, (Number(line.currentMeter || 0) / finalTargetMeter) * 100)
+      : 0;
+
+  if (!active || !line.startTime || !line.checkTime || !line.speedSetInch) {
+    return {
+      elapsedHours: 0,
+      speedSetMpm: null,
+      expectedMeterAtCheck: 0,
+      actualMpm: null,
+      actualIpm: null,
+      variancePct: 0,
+      finalTargetMeter,
+      remainingMeter,
+      progressPct,
+      etaActualMs: null,
+      etaSetMs: null,
+      diagnosticType: line.status,
+      diagnosticLabel:
+        line.status === "COMPLETED"
+          ? "Selesai (Menunggu MO)"
+          : line.status === "MAINTENANCE"
+          ? "Maintenance"
+          : "Standby",
+      diagnosticSeverity: "neutral",
+    };
+  }
+
   const startMs = new Date(line.startTime).getTime();
   const checkMs = new Date(line.checkTime).getTime();
   const elapsedMinutes = Math.max(1, (checkMs - startMs) / (1000 * 60));
@@ -219,14 +258,6 @@ function computeLineMetrics(line) {
   const variancePct =
     expectedMeterAtCheck > 0
       ? ((line.currentMeter - expectedMeterAtCheck) / expectedMeterAtCheck) * 100
-      : 0;
-
-  const finalTargetMeter =
-    line.targetMeter + (line.extendEnabled ? Number(line.extendMeters || 0) : 0);
-  const remainingMeter = Math.max(0, finalTargetMeter - line.currentMeter);
-  const progressPct =
-    finalTargetMeter > 0
-      ? Math.min(100, (line.currentMeter / finalTargetMeter) * 100)
       : 0;
 
   const remainingMinutesActual =
@@ -246,16 +277,7 @@ function computeLineMetrics(line) {
   let diagnosticSeverity = "ok";
 
   const absVar = Math.abs(variancePct);
-  if (line.status !== "RUNNING") {
-    diagnosticType = line.status;
-    diagnosticLabel =
-      line.status === "COMPLETED"
-        ? "Selesai (Menunggu MO)"
-        : line.status === "MAINTENANCE"
-        ? "Maintenance"
-        : "Paused / Standby";
-    diagnosticSeverity = "neutral";
-  } else if (absVar >= 12) {
+  if (absVar >= 12) {
     if (variancePct > 0) {
       diagnosticType = "COUNTER_CALIBRATION";
       diagnosticLabel = "Kemungkinan Salah Kalibrasi Counter Winder";
@@ -300,7 +322,7 @@ function computeLineMetrics(line) {
 // ============================================================================
 function EtaComparisonChart({ rows }) {
   const activeRows = rows.filter(
-    (r) => r.status === "RUNNING" && r.metrics.etaActualMs && r.metrics.etaSetMs
+    (r) => hasActiveMo(r) && r.metrics.etaActualMs && r.metrics.etaSetMs
   );
   const now = Date.now();
 
@@ -342,60 +364,66 @@ function EtaComparisonChart({ rows }) {
         </div>
       </div>
 
-      <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-        {chartData.map((d) => {
-          const actualPct = Math.min(100, (d.actualHoursFromNow / maxHours) * 100);
-          const setPct = Math.min(100, (d.setHoursFromNow / maxHours) * 100);
-          const isDelayed = d.actualHoursFromNow > d.setHoursFromNow + 1.5;
+      {chartData.length === 0 ? (
+        <div className="py-10 text-center text-xs text-slate-400">
+          Tidak ada MO aktif untuk dibandingkan.
+        </div>
+      ) : (
+        <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+          {chartData.map((d) => {
+            const actualPct = Math.min(100, (d.actualHoursFromNow / maxHours) * 100);
+            const setPct = Math.min(100, (d.setHoursFromNow / maxHours) * 100);
+            const isDelayed = d.actualHoursFromNow > d.setHoursFromNow + 1.5;
 
-          return (
-            <div key={d.id} className="text-xs">
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                  {d.id}
-                  {d.moNumber ? (
-                    <span className="ml-1.5 font-sans font-normal text-indigo-600 dark:text-indigo-400">
-                      ({d.moNumber})
-                    </span>
-                  ) : null}
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">
-                  Aktual:{" "}
-                  <strong
-                    className={
-                      isDelayed
-                        ? "text-rose-600 dark:text-rose-400"
-                        : "text-indigo-600 dark:text-indigo-400"
-                    }
-                  >
-                    {d.actualHoursFromNow.toFixed(1)}j
-                  </strong>{" "}
-                  / Set: {d.setHoursFromNow.toFixed(1)}j
-                </span>
+            return (
+              <div key={d.id} className="text-xs">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                    {d.id}
+                    {d.moNumber ? (
+                      <span className="ml-1.5 font-sans font-normal text-indigo-600 dark:text-indigo-400">
+                        ({d.moNumber})
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Aktual:{" "}
+                    <strong
+                      className={
+                        isDelayed
+                          ? "text-rose-600 dark:text-rose-400"
+                          : "text-indigo-600 dark:text-indigo-400"
+                      }
+                    >
+                      {d.actualHoursFromNow.toFixed(1)}j
+                    </strong>{" "}
+                    / Set: {d.setHoursFromNow.toFixed(1)}j
+                  </span>
+                </div>
+                <div className="relative h-4 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="absolute top-0 left-0 h-full bg-slate-400/50 dark:bg-slate-500/40 rounded-full"
+                    style={{ width: `${setPct}%` }}
+                  />
+                  <div
+                    className={`relative h-full rounded-full transition-all ${
+                      isDelayed ? "bg-rose-500" : "bg-indigo-600"
+                    }`}
+                    style={{ width: `${actualPct}%` }}
+                  />
+                </div>
               </div>
-              <div className="relative h-4 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className="absolute top-0 left-0 h-full bg-slate-400/50 dark:bg-slate-500/40 rounded-full"
-                  style={{ width: `${setPct}%` }}
-                />
-                <div
-                  className={`relative h-full rounded-full transition-all ${
-                    isDelayed ? "bg-rose-500" : "bg-indigo-600"
-                  }`}
-                  style={{ width: `${actualPct}%` }}
-                />
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
 function MachineVarianceChart({ rows }) {
   const stats = MACHINES.map((m) => {
-    const mRows = rows.filter((r) => r.machine === m && r.status === "RUNNING");
+    const mRows = rows.filter((r) => r.machine === m && hasActiveMo(r));
     const avgVar =
       mRows.length > 0
         ? mRows.reduce((acc, r) => acc + r.metrics.variancePct, 0) / mRows.length
@@ -499,13 +527,13 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
   const [form, setForm] = useState(() => ({
     moNumber: line.moNumber || "",
     status: STATUS_OPTIONS.includes(line.status) ? line.status : "RUNNING",
-    speedSetInch: line.speedSetInch,
-    startTimeLocal: toDatetimeLocalValue(line.startTime),
+    speedSetInch: line.speedSetInch || 54,
+    startTimeLocal: toDatetimeLocalValue(line.startTime || new Date().toISOString()),
     checkTimeLocal: toDatetimeLocalValue(new Date().toISOString()),
-    currentMeter: line.currentMeter,
-    targetMeter: line.targetMeter,
+    currentMeter: line.currentMeter || 0,
+    targetMeter: line.targetMeter || DEFAULT_TARGET_METERS,
     extendEnabled: line.extendEnabled,
-    extendMeters: line.extendMeters,
+    extendMeters: line.extendMeters || 0,
     notes: line.notes || "",
   }));
 
@@ -613,7 +641,8 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
               >
                 <option value="RUNNING">RUNNING (24 Jam Non-Stop)</option>
-                <option value="PAUSED">PAUSED / STANDBY</option>
+                <option value="STANDBY">STANDBY</option>
+                <option value="PAUSED">PAUSED</option>
                 <option value="MAINTENANCE">MAINTENANCE</option>
                 <option value="COMPLETED">COMPLETED</option>
               </select>
@@ -1064,7 +1093,7 @@ export default function CompositeCoreDashboard({
   );
 
   const kpis = useMemo(() => {
-    const activeLines = enrichedLines.filter((r) => r.status === "RUNNING");
+    const activeLines = enrichedLines.filter((r) => hasActiveMo(r));
     const validEtas = activeLines
       .map((r) => ({ id: r.id, eta: r.metrics.etaActualMs }))
       .filter((x) => x.eta !== null);
@@ -1165,23 +1194,25 @@ export default function CompositeCoreDashboard({
         unit_label: row.id,
         linked_codes: [row.id],
         winder_id: row.winderId,
-        set_speed_ipm: Number(row.speedSetInch),
-        total_meter: Number(row.currentMeter),
-        target_meter: Number(row.metrics.finalTargetMeter),
-        started_at: row.startTime,
+        set_speed_ipm: row.speedSetInch ? Number(row.speedSetInch) : null,
+        total_meter: Number(row.currentMeter || 0),
+        target_meter: Number(row.metrics.finalTargetMeter || DEFAULT_TARGET_METERS),
+        started_at: row.startTime || null,
         finished_at: nowIso,
         notes: row.notes || "MO selesai",
       });
 
       await updateProductionLine(row.id, {
-        status: "PAUSED",
+        status: "STANDBY",
         mo_number: null,
+        started_at: null,
+        last_checked_at: null,
+        set_speed_ipm: 54,
         current_meter: 0,
         is_extended: false,
         extend_meters: 0,
         finished_at: nowIso,
-        last_checked_at: nowIso,
-        extend_reason: "MO selesai - menunggu MO baru",
+        extend_reason: null,
       });
 
       await loadLines({ silent: true });
@@ -1253,6 +1284,7 @@ export default function CompositeCoreDashboard({
       setSaving(true);
       for (let i = 0; i < lines.length; i += 1) {
         const l = lines[i];
+        if (!hasActiveMo(l)) continue;
         let nextMeter = l.currentMeter;
         let nextNote = l.notes || "";
         if (i % 3 === 0) {
@@ -1323,6 +1355,7 @@ export default function CompositeCoreDashboard({
     ];
 
     const rowsCsv = enrichedLines.map((r) => {
+      const active = hasActiveMo(r);
       const m = r.metrics;
       return [
         r.id,
@@ -1331,16 +1364,16 @@ export default function CompositeCoreDashboard({
         r.line,
         r.winderId,
         r.status,
-        r.speedSetInch,
-        m.actualIpm.toFixed(2),
-        m.variancePct.toFixed(2),
+        active && r.speedSetInch ? r.speedSetInch : "-",
+        active && m.actualIpm !== null ? m.actualIpm.toFixed(2) : "-",
+        active ? m.variancePct.toFixed(2) : "-",
         r.currentMeter,
         r.targetMeter,
         r.extendEnabled ? "YA" : "TIDAK",
         r.extendMeters,
         m.finalTargetMeter,
-        m.etaActualMs ? new Date(m.etaActualMs).toISOString() : "-",
-        m.etaSetMs ? new Date(m.etaSetMs).toISOString() : "-",
+        active && m.etaActualMs ? new Date(m.etaActualMs).toISOString() : "-",
+        active && m.etaSetMs ? new Date(m.etaSetMs).toISOString() : "-",
         `"${m.diagnosticLabel}"`,
         `"${(r.notes || "").replace(/"/g, '""')}"`,
       ].join(",");
@@ -1524,11 +1557,7 @@ export default function CompositeCoreDashboard({
           </div>
         </section>
 
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <EtaComparisonChart rows={enrichedLines} />
-          <MachineVarianceChart rows={enrichedLines} />
-        </section>
-
+        {/* TABEL MONITORING NAIK KE ATAS */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <div>
@@ -1537,7 +1566,7 @@ export default function CompositeCoreDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "MO unik per line (L2 & L3 bisa beda MO, tidak boleh sama). Klik Edit, Selesai, atau + MO."
+                  ? "MO unik per line (L2 & L3 bisa beda MO). Line STANDBY hanya bisa klik + MO."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1600,7 +1629,10 @@ export default function CompositeCoreDashboard({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredLines.map((row) => {
+                  const active = hasActiveMo(row);
                   const m = row.metrics;
+                  const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
+
                   return (
                     <tr
                       key={row.id}
@@ -1616,37 +1648,41 @@ export default function CompositeCoreDashboard({
                           )}
                         </div>
                         <div className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                          {row.moNumber || "Belum ada MO"}
+                          {active ? row.moNumber : "Belum ada MO"}
                         </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`w-2 h-2 rounded-full ${
-                              row.status === "RUNNING"
-                                ? "bg-emerald-500"
-                                : "bg-slate-400"
+                              active ? "bg-emerald-500" : "bg-slate-400"
                             }`}
                           />
-                          <span className="font-medium">{row.status}</span>
+                          <span className="font-medium">{statusLabel}</span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-500">
                           {row.winderId}
                         </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                        <div>Start: {formatDateTimeId(row.startTime)}</div>
-                        <div className="text-[11px] text-slate-400">
-                          Cek: {formatDateTimeId(row.checkTime)}
-                        </div>
+                        {active ? (
+                          <>
+                            <div>Start: {formatDateTimeId(row.startTime)}</div>
+                            <div className="text-[11px] text-slate-400">
+                              Cek: {formatDateTimeId(row.checkTime)}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="font-semibold">
-                          {row.currentMeter.toLocaleString("id-ID")} m
+                          {Number(row.currentMeter || 0).toLocaleString("id-ID")} m
                         </div>
                         <div className="text-[11px] text-slate-500">
                           Target: {m.finalTargetMeter.toLocaleString("id-ID")} m
-                          {row.extendEnabled && (
+                          {active && row.extendEnabled && (
                             <span className="ml-1 text-indigo-600 font-semibold">
                               (+{row.extendMeters})
                             </span>
@@ -1655,46 +1691,68 @@ export default function CompositeCoreDashboard({
                         <div className="w-24 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full mt-1 overflow-hidden">
                           <div
                             className="h-full bg-indigo-600 rounded-full"
-                            style={{ width: `${m.progressPct}%` }}
+                            style={{ width: `${active ? m.progressPct : 0}%` }}
                           />
                         </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        <div>{row.speedSetInch} in/m</div>
-                        <div className="text-[11px] text-slate-400">
-                          {m.speedSetMpm.toFixed(3)} m/m
-                        </div>
+                        {active && row.speedSetInch ? (
+                          <>
+                            <div>{row.speedSetInch} in/m</div>
+                            <div className="text-[11px] text-slate-400">
+                              {m.speedSetMpm?.toFixed(3)} m/m
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        <div>{m.actualIpm.toFixed(1)} in/m</div>
-                        <div className="text-[11px] text-slate-400">
-                          {m.actualMpm.toFixed(3)} m/m
-                        </div>
+                        {active && m.actualIpm !== null ? (
+                          <>
+                            <div>{m.actualIpm.toFixed(1)} in/m</div>
+                            <div className="text-[11px] text-slate-400">
+                              {m.actualMpm?.toFixed(3)} m/m
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        <span
-                          className={`inline-flex items-center gap-0.5 font-semibold ${
-                            m.variancePct >= 0
-                              ? "text-amber-600"
-                              : "text-sky-600"
-                          }`}
-                        >
-                          {m.variancePct >= 0 ? (
-                            <TrendingUp className="w-3.5 h-3.5" />
-                          ) : (
-                            <TrendingDown className="w-3.5 h-3.5" />
-                          )}
-                          {m.variancePct >= 0 ? "+" : ""}
-                          {m.variancePct.toFixed(1)}%
-                        </span>
+                        {active ? (
+                          <span
+                            className={`inline-flex items-center gap-0.5 font-semibold ${
+                              m.variancePct >= 0
+                                ? "text-amber-600"
+                                : "text-sky-600"
+                            }`}
+                          >
+                            {m.variancePct >= 0 ? (
+                              <TrendingUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <TrendingDown className="w-3.5 h-3.5" />
+                            )}
+                            {m.variancePct >= 0 ? "+" : ""}
+                            {m.variancePct.toFixed(1)}%
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="font-semibold">
-                          {m.etaActualMs ? formatDateTimeId(m.etaActualMs) : "-"}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Set: {m.etaSetMs ? formatDateTimeId(m.etaSetMs) : "-"}
-                        </div>
+                        {active && m.etaActualMs ? (
+                          <>
+                            <div className="font-semibold">
+                              {formatDateTimeId(m.etaActualMs)}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Set: {m.etaSetMs ? formatDateTimeId(m.etaSetMs) : "-"}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 max-w-[210px]">
                         <span
@@ -1706,9 +1764,9 @@ export default function CompositeCoreDashboard({
                               : "bg-emerald-100 text-emerald-800"
                           }`}
                         >
-                          {m.diagnosticLabel}
+                          {active ? m.diagnosticLabel : "Standby"}
                         </span>
-                        {row.notes && (
+                        {active && row.notes && (
                           <div className="text-[11px] text-slate-500 mt-1 truncate">
                             {row.notes}
                           </div>
@@ -1716,16 +1774,16 @@ export default function CompositeCoreDashboard({
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
                         {canEdit ? (
-                          <>
-                            <button
-                              onClick={() => setEditingLine(row)}
-                              disabled={saving}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-xs font-semibold transition"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              Edit
-                            </button>
-                            {row.status === "RUNNING" ? (
+                          active ? (
+                            <>
+                              <button
+                                onClick={() => setEditingLine(row)}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-xs font-semibold transition"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Edit
+                              </button>
                               <button
                                 onClick={() => handleCompleteMo(row)}
                                 disabled={saving}
@@ -1734,20 +1792,20 @@ export default function CompositeCoreDashboard({
                                 <CheckSquare className="w-3.5 h-3.5" />
                                 Selesai
                               </button>
-                            ) : (
-                              <button
-                                onClick={() => {
-                                  setNewMoLineId(row.id);
-                                  setShowNewMoModal(true);
-                                }}
-                                disabled={saving}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                MO
-                              </button>
-                            )}
-                          </>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setNewMoLineId(row.id);
+                                setShowNewMoModal(true);
+                              }}
+                              disabled={saving}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              + MO
+                            </button>
+                          )
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 text-xs font-medium">
                             <Lock className="w-3.5 h-3.5" />
@@ -1761,6 +1819,12 @@ export default function CompositeCoreDashboard({
               </tbody>
             </table>
           </div>
+        </section>
+
+        {/* GRAFIK PINDAH KE BAWAH */}
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <EtaComparisonChart rows={enrichedLines} />
+          <MachineVarianceChart rows={enrichedLines} />
         </section>
 
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
@@ -1805,7 +1869,7 @@ export default function CompositeCoreDashboard({
                       </td>
                       <td className="py-2.5 px-3 font-mono">{h.unit_label}</td>
                       <td className="py-2.5 px-3 font-mono">
-                        {normalizeWinderId(h.winder_id, 1, 1) && h.winder_id
+                        {h.winder_id
                           ? String(h.winder_id).match(/^W(10|[1-9])/i)?.[0]?.toUpperCase() || h.winder_id
                           : "-"}
                       </td>
@@ -1814,7 +1878,7 @@ export default function CompositeCoreDashboard({
                         {Number(h.target_meter || 0).toLocaleString("id-ID")} m
                       </td>
                       <td className="py-2.5 px-3 font-mono">
-                        {h.set_speed_ipm ?? "-"} in/m
+                        {h.set_speed_ipm ? `${h.set_speed_ipm} in/m` : "-"}
                       </td>
                       <td className="py-2.5 px-3">
                         {formatDateTimeId(h.finished_at)}
@@ -1836,7 +1900,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code> dan validasi keunikan MO.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, status <code>STANDBY</code> saat kosong, dan validasi keunikan MO.
           </div>
         </footer>
       </main>
