@@ -123,11 +123,29 @@ function formatDateTimeId(dateInput) {
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return "-";
   return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
   }).format(d);
+}
+
+function formatCsvDateTimeWib(dateInput) {
+  if (!dateInput) return "-";
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return "-";
+  const parts = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(d);
+  return `"${parts} WIB"`;
 }
 
 function formatEtaDeltaHours(deltaHours) {
@@ -1641,8 +1659,8 @@ export default function CompositeCoreDashboard({
       "Extend_Aktif",
       "Extend_Meter",
       "Target_Akhir",
-      "ETA_Aktual",
-      "ETA_Set",
+      "ETA_Aktual_WIB",
+      "ETA_Set_WIB",
       "ETA_Delta_Hours",
       "Diagnostik",
       "Catatan",
@@ -1667,8 +1685,8 @@ export default function CompositeCoreDashboard({
         r.extendEnabled ? "YA" : "TIDAK",
         r.extendMeters,
         m.finalTargetMeter,
-        active && m.etaActualMs ? new Date(m.etaActualMs).toISOString() : "-",
-        active && m.etaSetMs ? new Date(m.etaSetMs).toISOString() : "-",
+        active && m.etaActualMs ? formatCsvDateTimeWib(m.etaActualMs) : "-",
+        active && m.etaSetMs ? formatCsvDateTimeWib(m.etaSetMs) : "-",
         active && m.etaDeltaHours !== null ? m.etaDeltaHours.toFixed(2) : "-",
         `"${m.diagnosticLabel}"`,
         `"${(r.notes || "").replace(/"/g, '""')}"`,
@@ -1685,7 +1703,7 @@ export default function CompositeCoreDashboard({
       .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast("CSV siap dianalisis.");
+    showToast("CSV siap dianalisis (WIB).");
   };
 
   return (
@@ -1716,7 +1734,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs font-mono text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 RIGS • 15 LANES • W1–W10 • 60S PULSE
+                {userEmail ? `${userEmail} • ` : ""}5 RIGS • 15 LANES • W1–W10 • 60S PULSE • WIB
               </p>
             </div>
           </div>
@@ -2253,7 +2271,7 @@ export default function CompositeCoreDashboard({
           <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
           <div className="font-mono">
             <strong className="text-slate-200">TELEMETRY RULE:</strong>{" "}
-            Supabase Realtime + 60s pulse • W1–W10 • ETA Delta badge • Anti-duplikat MO aktif & arsip.
+            Supabase Realtime + 60s pulse • W1–W10 • CSV ekspor WIB • Anti-duplikat MO aktif & arsip.
           </div>
         </footer>
       </main>
