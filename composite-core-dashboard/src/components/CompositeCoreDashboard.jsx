@@ -38,6 +38,41 @@ const SPEED_OPTIONS = [54, 42]; // inch / menit
 const STATUS_OPTIONS = ["RUNNING", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 
+function normalizeMo(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase();
+}
+
+function findDuplicateMoError({
+  moNumber,
+  currentLineId,
+  lines,
+  moHistory,
+}) {
+  const targetNorm = normalizeMo(moNumber);
+  if (!targetNorm) return "";
+
+  const activeConflict = lines.find(
+    (l) =>
+      l.id !== currentLineId &&
+      l.status === "RUNNING" &&
+      normalizeMo(l.moNumber) === targetNorm
+  );
+  if (activeConflict) {
+    return `Nomor MO "${moNumber.trim()}" sedang aktif digunakan di line ${activeConflict.id}.`;
+  }
+
+  const historyConflict = moHistory.find(
+    (h) => normalizeMo(h.mo_number) === targetNorm
+  );
+  if (historyConflict) {
+    return `Nomor MO "${moNumber.trim()}" sudah pernah tercatat di Riwayat MO Selesai (${historyConflict.unit_label}).`;
+  }
+
+  return "";
+}
+
 function inchPerMinToMeterPerMin(inchPerMin) {
   return inchPerMin * INCH_TO_METER;
 }
@@ -103,7 +138,7 @@ function mapUiLineToDbPayload(updated) {
   const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
 
   return {
-    mo_number: updated.moNumber || null,
+    mo_number: updated.moNumber ? updated.moNumber.trim() : null,
     status,
     set_speed_ipm: Number(updated.speedSetInch),
     started_at: updated.startTime,
@@ -442,7 +477,7 @@ function MachineVarianceChart({ rows }) {
 // ============================================================================
 // KOMPONEN MODAL EDIT LINE
 // ============================================================================
-function EditLineModal({ line, isSaving, onClose, onSave }) {
+function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
   const [form, setForm] = useState(() => ({
     moNumber: line.moNumber || "",
     status: STATUS_OPTIONS.includes(line.status) ? line.status : "RUNNING",
@@ -476,6 +511,17 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
     }
     if (meter < 0 || target <= 0 || (form.extendEnabled && extMeters < 0)) {
       setError("Nilai meter tidak boleh negatif, dan target harus > 0.");
+      return;
+    }
+
+    const moErr = findDuplicateMoError({
+      moNumber: form.moNumber,
+      currentLineId: line.id,
+      lines,
+      moHistory,
+    });
+    if (moErr) {
+      setError(moErr);
       return;
     }
 
@@ -530,7 +576,10 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
               <input
                 type="text"
                 value={form.moNumber}
-                onChange={(e) => setForm({ ...form, moNumber: e.target.value })}
+                onChange={(e) => {
+                  setError("");
+                  setForm({ ...form, moNumber: e.target.value });
+                }}
                 placeholder="Contoh: MO-2026-014"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
               />
@@ -708,7 +757,14 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 // ============================================================================
 // KOMPONEN MODAL INPUT MO BARU (PER LINE: L1, L2, L3)
 // ============================================================================
-function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
+function NewMoModal({
+  lines,
+  moHistory,
+  initialLineId,
+  isSaving,
+  onClose,
+  onSubmit,
+}) {
   const [form, setForm] = useState(() => ({
     lineCode: initialLineId || lines[0]?.id || "M1-L1",
     moNumber: "",
@@ -736,6 +792,17 @@ function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
       return;
     }
 
+    const moErr = findDuplicateMoError({
+      moNumber: form.moNumber,
+      currentLineId: form.lineCode,
+      lines,
+      moHistory,
+    });
+    if (moErr) {
+      setError(moErr);
+      return;
+    }
+
     onSubmit({
       lineCode: form.lineCode,
       moNumber: form.moNumber.trim(),
@@ -755,7 +822,7 @@ function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
               Input MO Baru per Line
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Line 2 & Line 3 bisa memakai MO berbeda meskipun berbagi winder
+              Nomor MO harus unik (tidak boleh sama dengan MO aktif maupun riwayat)
             </p>
           </div>
           <button
@@ -779,7 +846,10 @@ function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
               <label className="block text-xs font-semibold mb-1">Line</label>
               <select
                 value={form.lineCode}
-                onChange={(e) => setForm({ ...form, lineCode: e.target.value })}
+                onChange={(e) => {
+                  setError("");
+                  setForm({ ...form, lineCode: e.target.value });
+                }}
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
               >
                 {lines.map((l) => (
@@ -798,7 +868,10 @@ function NewMoModal({ lines, initialLineId, isSaving, onClose, onSubmit }) {
               <input
                 type="text"
                 value={form.moNumber}
-                onChange={(e) => setForm({ ...form, moNumber: e.target.value })}
+                onChange={(e) => {
+                  setError("");
+                  setForm({ ...form, moNumber: e.target.value });
+                }}
                 placeholder="Contoh: MO-2026-015"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
                 required
@@ -928,7 +1001,7 @@ export default function CompositeCoreDashboard({
         if (!silent) setLoading(true);
         const [rows, historyRows] = await Promise.all([
           fetchProductionLines(),
-          fetchMoHistory(25).catch(() => []),
+          fetchMoHistory(200).catch(() => []),
         ]);
         if (Array.isArray(rows) && rows.length > 0) {
           setLines(rows.map(mapDbRowToUiLine));
@@ -1027,6 +1100,19 @@ export default function CompositeCoreDashboard({
       return;
     }
 
+    if (updated.status === "RUNNING") {
+      const moErr = findDuplicateMoError({
+        moNumber: updated.moNumber,
+        currentLineId: updated.id,
+        lines,
+        moHistory,
+      });
+      if (moErr) {
+        showToast(moErr, "error");
+        return;
+      }
+    }
+
     try {
       setSaving(true);
       await updateProductionLine(updated.id, mapUiLineToDbPayload(updated));
@@ -1035,7 +1121,11 @@ export default function CompositeCoreDashboard({
       showToast(`Data ${updated.id} tersimpan ke Supabase.`);
     } catch (err) {
       console.error("Gagal simpan ke Supabase:", err);
-      showToast(`Gagal simpan: ${err.message}`, "error");
+      const msg =
+        err?.code === "23505"
+          ? "Nomor MO sudah digunakan (ditolak database)."
+          : err.message;
+      showToast(`Gagal simpan: ${msg}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1096,11 +1186,22 @@ export default function CompositeCoreDashboard({
   }) => {
     if (!canEdit) return;
 
+    const moErr = findDuplicateMoError({
+      moNumber,
+      currentLineId: lineCode,
+      lines,
+      moHistory,
+    });
+    if (moErr) {
+      showToast(moErr, "error");
+      return;
+    }
+
     try {
       setSaving(true);
       await updateProductionLine(lineCode, {
         status: "RUNNING",
-        mo_number: moNumber,
+        mo_number: moNumber.trim(),
         set_speed_ipm: Number(speedSetInch),
         started_at: startTime,
         last_checked_at: startTime,
@@ -1109,7 +1210,7 @@ export default function CompositeCoreDashboard({
         is_extended: false,
         extend_meters: 0,
         finished_at: null,
-        extend_reason: notes || `MO ${moNumber} dimulai`,
+        extend_reason: notes || `MO ${moNumber.trim()} dimulai`,
       });
 
       await loadLines({ silent: true });
@@ -1117,7 +1218,11 @@ export default function CompositeCoreDashboard({
       showToast(`MO ${moNumber} dimulai pada ${lineCode}.`);
     } catch (err) {
       console.error("Gagal mulai MO baru:", err);
-      showToast(`Gagal mulai MO: ${err.message}`, "error");
+      const msg =
+        err?.code === "23505"
+          ? "Nomor MO sudah digunakan (ditolak database)."
+          : err.message;
+      showToast(`Gagal mulai MO: ${msg}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1263,7 +1368,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line (MO terpisah per line, winder sharing di L2 & L3)
+                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line (MO unik per line, winder sharing di L2 & L3)
               </p>
             </div>
           </div>
@@ -1414,7 +1519,7 @@ export default function CompositeCoreDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "MO dikelola terpisah per line (L2 & L3 bisa beda MO). Klik Edit, Selesai, atau + MO."
+                  ? "MO unik per line (L2 & L3 bisa beda MO, tidak boleh sama). Klik Edit, Selesai, atau + MO."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1707,7 +1812,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> (L2 & L3 tetap bertanda <code>Sharing</code>), disinkronkan via Realtime, dan riwayat MO selesai disimpan per line ke <code>mo_history</code>.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan validasi keunikan MO di UI & PostgreSQL.
           </div>
         </footer>
       </main>
@@ -1715,6 +1820,8 @@ export default function CompositeCoreDashboard({
       {editingLine && canEdit && (
         <EditLineModal
           line={editingLine}
+          lines={lines}
+          moHistory={moHistory}
           isSaving={saving}
           onClose={() => setEditingLine(null)}
           onSave={handleSaveLine}
@@ -1724,6 +1831,7 @@ export default function CompositeCoreDashboard({
       {showNewMoModal && canEdit && (
         <NewMoModal
           lines={lines}
+          moHistory={moHistory}
           initialLineId={newMoLineId}
           isSaving={saving}
           onClose={() => setShowNewMoModal(false)}
