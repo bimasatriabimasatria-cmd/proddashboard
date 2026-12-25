@@ -27,8 +27,10 @@ import {
   Plus,
   CheckSquare,
   History,
+  LayoutGrid,
+  Table2,
   Zap,
-  Radio,
+  ShieldAlert,
 } from "lucide-react";
 
 // ============================================================================
@@ -88,14 +90,14 @@ function findDuplicateMoError({
       normalizeMo(l.moNumber) === targetNorm
   );
   if (activeConflict) {
-    return `Nomor MO "${moNumber.trim()}" sedang aktif digunakan di line ${activeConflict.id}.`;
+    return `MO "${moNumber.trim()}" sudah membakar slot di ${activeConflict.id}.`;
   }
 
   const historyConflict = moHistory.find(
     (h) => normalizeMo(h.mo_number) === targetNorm
   );
   if (historyConflict) {
-    return `Nomor MO "${moNumber.trim()}" sudah pernah tercatat di Riwayat MO Selesai (${historyConflict.unit_label}).`;
+    return `MO "${moNumber.trim()}" sudah tamat & terkunci di arsip (${historyConflict.unit_label}).`;
   }
 
   return "";
@@ -247,10 +249,10 @@ function computeLineMetrics(line, nowMs = Date.now()) {
       diagnosticType: line.status,
       diagnosticLabel:
         line.status === "COMPLETED"
-          ? "Selesai • Menunggu MO"
+          ? "LOCKED / SELESAI"
           : line.status === "MAINTENANCE"
-          ? "Pit Stop / Maintenance"
-          : "Idle • Siap Tempur",
+          ? "WRENCH TIME"
+          : "COLD STANDBY",
       diagnosticSeverity: "neutral",
     };
   }
@@ -286,28 +288,28 @@ function computeLineMetrics(line, nowMs = Date.now()) {
     : null;
 
   let diagnosticType = "NORMAL";
-  let diagnosticLabel = "Locked In • Normal";
+  let diagnosticLabel = "ON RAIL";
   let diagnosticSeverity = "ok";
 
   const absVar = Math.abs(variancePct);
   if (absVar >= 12) {
     if (variancePct > 0) {
       diagnosticType = "COUNTER_CALIBRATION";
-      diagnosticLabel = "Over-Counter! Cek Kalibrasi";
+      diagnosticLabel = "COUNTER OVER-HOT (+)";
       diagnosticSeverity = "alert";
     } else {
       diagnosticType = "SPEED_DRIFT";
-      diagnosticLabel = "Ngedrop! Slip / Drift Speed";
+      diagnosticLabel = "SLIP / DRIFT (-)";
       diagnosticSeverity = "alert";
     }
   } else if (absVar >= 5) {
     if (variancePct > 0) {
       diagnosticType = "COUNTER_WARN";
-      diagnosticLabel = "Waspada Counter (+)";
+      diagnosticLabel = "WATCH COUNTER (+)";
       diagnosticSeverity = "warn";
     } else {
       diagnosticType = "SPEED_WARN";
-      diagnosticLabel = "Waspada Drift (-)";
+      diagnosticLabel = "WATCH DRIFT (-)";
       diagnosticSeverity = "warn";
     }
   }
@@ -355,31 +357,31 @@ function EtaComparisonChart({ rows, nowTick }) {
   );
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Countdown Finish Line — ETA Aktual vs Set
+          <h3 className="text-sm font-bold tracking-wide uppercase text-slate-100">
+            ETA Burn Radar (Jam dari Sekarang)
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Sisa jam menuju finish berdasarkan pace aktual vs target konvensional
+          <p className="text-xs text-slate-400">
+            Aktual vs Setpoint — merah artinya nyeret jadwal
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs">
-          <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-            <span className="w-2.5 h-2.5 rounded-full bg-indigo-600" />
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="w-2.5 h-2.5 rounded-full bg-cyan-400" />
             ETA Aktual
           </span>
-          <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-            <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="w-2.5 h-2.5 rounded-full bg-slate-500" />
             ETA Set
           </span>
         </div>
       </div>
 
       {chartData.length === 0 ? (
-        <div className="py-10 text-center text-xs text-slate-400">
-          Sunyi senyap — belum ada MO yang sedang ngegas.
+        <div className="py-10 text-center text-xs text-slate-500 font-mono">
+          NO ACTIVE MO ON RADAR
         </div>
       ) : (
         <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
@@ -391,36 +393,29 @@ function EtaComparisonChart({ rows, nowTick }) {
             return (
               <div key={d.id} className="text-xs">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                  <span className="font-mono font-semibold text-slate-200">
                     {d.id}
                     {d.moNumber ? (
-                      <span className="ml-1.5 font-sans font-normal text-indigo-600 dark:text-indigo-400">
-                        ({d.moNumber})
+                      <span className="ml-1.5 font-sans font-normal text-cyan-400">
+                        {d.moNumber}
                       </span>
                     ) : null}
                   </span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Aktual:{" "}
-                    <strong
-                      className={
-                        isDelayed
-                          ? "text-rose-600 dark:text-rose-400"
-                          : "text-indigo-600 dark:text-indigo-400"
-                      }
-                    >
-                      {d.actualHoursFromNow.toFixed(1)}j
+                  <span className="text-slate-400 font-mono">
+                    <strong className={isDelayed ? "text-rose-400" : "text-cyan-400"}>
+                      {d.actualHoursFromNow.toFixed(1)}h
                     </strong>{" "}
-                    / Set: {d.setHoursFromNow.toFixed(1)}j
+                    / {d.setHoursFromNow.toFixed(1)}h
                   </span>
                 </div>
-                <div className="relative h-4 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <div className="relative h-3.5 bg-slate-800 rounded-full overflow-hidden">
                   <div
-                    className="absolute top-0 left-0 h-full bg-slate-400/50 dark:bg-slate-500/40 rounded-full"
+                    className="absolute top-0 left-0 h-full bg-slate-600/60 rounded-full"
                     style={{ width: `${setPct}%` }}
                   />
                   <div
                     className={`relative h-full rounded-full transition-all ${
-                      isDelayed ? "bg-rose-500" : "bg-indigo-600"
+                      isDelayed ? "bg-rose-500" : "bg-cyan-400"
                     }`}
                     style={{ width: `${actualPct}%` }}
                   />
@@ -458,13 +453,13 @@ function MachineVarianceChart({ rows }) {
   );
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
       <div className="mb-4">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Drift & Over-Counter Radar per Mesin (%)
+        <h3 className="text-sm font-bold tracking-wide uppercase text-slate-100">
+          Variance Pulse per Mesin (%)
         </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          (+) indikasi counter liar / over-meter; (-) indikasi slip atau ngedrop
+        <p className="text-xs text-slate-400">
+          Kiri = slip / drift (-), Kanan = over-counter (+)
         </p>
       </div>
 
@@ -477,39 +472,36 @@ function MachineVarianceChart({ rows }) {
           return (
             <div key={s.machine} className="space-y-1">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  Mesin {s.machine}{" "}
-                  <span className="text-slate-400 font-normal">
-                    ({s.count} line aktif)
+                <span className="font-mono font-bold text-slate-200">
+                  {s.machine}{" "}
+                  <span className="text-slate-500 font-normal">
+                    ({s.count} live)
                   </span>
                 </span>
-                <span className="font-mono text-slate-600 dark:text-slate-300">
-                  Avg:{" "}
+                <span className="font-mono text-slate-300">
                   <strong
                     className={
-                      Math.abs(s.avgVar) >= 10
-                        ? "text-amber-600 dark:text-amber-400"
-                        : "text-emerald-600 dark:text-emerald-400"
+                      Math.abs(s.avgVar) >= 10 ? "text-amber-400" : "text-emerald-400"
                     }
                   >
                     {s.avgVar >= 0 ? "+" : ""}
                     {s.avgVar.toFixed(1)}%
                   </strong>{" "}
-                  <span className="text-slate-400">
-                    [{s.minVar.toFixed(1)}% .. {s.maxVar >= 0 ? "+" : ""}
-                    {s.maxVar.toFixed(1)}%]
+                  <span className="text-slate-500">
+                    [{s.minVar.toFixed(1)}..{s.maxVar >= 0 ? "+" : ""}
+                    {s.maxVar.toFixed(1)}]
                   </span>
                 </span>
               </div>
 
-              <div className="relative h-5 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-hidden border border-slate-200/70 dark:border-slate-700/70">
+              <div className="relative h-5 bg-slate-800 rounded-lg overflow-hidden border border-slate-700/80">
                 <div
-                  className="absolute top-0 bottom-0 w-px bg-slate-400 dark:bg-slate-500 z-10"
+                  className="absolute top-0 bottom-0 w-px bg-slate-500 z-10"
                   style={{ left: `${halfWidth}%` }}
                 />
                 <div
                   className={`absolute top-1 bottom-1 rounded transition-all ${
-                    isPositive ? "bg-amber-500/85" : "bg-sky-600/85"
+                    isPositive ? "bg-amber-400/90" : "bg-cyan-400/90"
                   }`}
                   style={{
                     left: isPositive
@@ -524,11 +516,236 @@ function MachineVarianceChart({ rows }) {
         })}
       </div>
 
-      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-        <span>← Slip / Drift</span>
-        <span>0% Lock</span>
-        <span>Over-Counter →</span>
+      <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-500">
+        <span>← SLIP</span>
+        <span>0% PAR</span>
+        <span>OVER-RUN →</span>
       </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// MACHINE SCORECARD GRID (M1 - M5)
+// ============================================================================
+function MachineScorecardGrid({
+  groupedMachines,
+  canEdit,
+  saving,
+  onEdit,
+  onCompleteMo,
+  onOpenNewMo,
+}) {
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 p-4 sm:p-5">
+      {groupedMachines.map((group) => {
+        const activeCount = group.lines.filter((l) => hasActiveMo(l)).length;
+        const alertCount = group.lines.filter(
+          (l) => l.metrics.diagnosticSeverity === "alert"
+        ).length;
+        const totalMeter = group.lines.reduce(
+          (acc, l) => acc + Number(l.currentMeter || 0),
+          0
+        );
+        const totalTarget = group.lines.reduce(
+          (acc, l) => acc + Number(l.metrics.finalTargetMeter || 0),
+          0
+        );
+        const avgProgress =
+          totalTarget > 0 ? Math.min(100, (totalMeter / totalTarget) * 100) : 0;
+
+        return (
+          <div
+            key={group.machine}
+            className={`rounded-2xl border bg-slate-900/90 p-4 flex flex-col justify-between transition ${
+              alertCount > 0
+                ? "border-rose-500/70 shadow-rose-950/30 shadow-md"
+                : activeCount > 0
+                ? "border-cyan-500/40"
+                : "border-slate-800"
+            }`}
+          >
+            <div>
+              {/* Header Scorecard Mesin */}
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-mono font-black text-sm text-cyan-400">
+                    {group.machine}
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                      <span>Rig {group.machine}</span>
+                      {alertCount > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                          {alertCount} ALERT
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      {activeCount}/3 LIVE • {totalMeter.toLocaleString("id-ID")} m
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right font-mono">
+                  <div className="text-xs font-bold text-slate-200">
+                    {avgProgress.toFixed(0)}%
+                  </div>
+                  <div className="text-[10px] text-slate-500">LOAD</div>
+                </div>
+              </div>
+
+              {/* 3 Line Lanes */}
+              <div className="mt-3 space-y-2.5">
+                {group.lines.map((row) => {
+                  const active = hasActiveMo(row);
+                  const m = row.metrics;
+                  const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
+
+                  return (
+                    <div
+                      key={row.id}
+                      className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              active ? "bg-emerald-400 animate-pulse" : "bg-slate-600"
+                            }`}
+                          />
+                          <span className="font-mono font-bold text-xs text-white">
+                            {row.id}
+                          </span>
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 text-slate-300">
+                            {row.winderId}
+                            {row.isSharedWinder ? "·SH" : ""}
+                          </span>
+                          <span className="text-[11px] font-mono text-cyan-400 truncate">
+                            {active ? row.moNumber : "IDLE"}
+                          </span>
+                        </div>
+
+                        <span
+                          className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                            m.diagnosticSeverity === "alert"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : m.diagnosticSeverity === "warn"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : active
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {active ? m.diagnosticLabel : statusLabel}
+                        </span>
+                      </div>
+
+                      {active ? (
+                        <>
+                          <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                            <div>
+                              <div className="text-slate-500 text-[10px]">METER</div>
+                              <div className="text-slate-100 font-semibold">
+                                {Number(row.currentMeter || 0).toLocaleString("id-ID")}m
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500 text-[10px]">LIVE/SET</div>
+                              <div className="text-cyan-300 font-semibold">
+                                {m.liveMeterEstimate !== null
+                                  ? `${Math.round(m.liveMeterEstimate).toLocaleString("id-ID")}m`
+                                  : "-"}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500 text-[10px]">ETA</div>
+                              <div className="text-slate-100 font-semibold">
+                                {m.etaActualMs ? formatDateTimeId(m.etaActualMs) : "-"}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                            <span>
+                              {row.speedSetInch} in/m •{" "}
+                              <strong
+                                className={
+                                  m.variancePct >= 0 ? "text-amber-400" : "text-cyan-400"
+                                }
+                              >
+                                {m.variancePct >= 0 ? "+" : ""}
+                                {m.variancePct.toFixed(1)}%
+                              </strong>
+                            </span>
+                            <span>
+                              Start {formatDateTimeId(row.startTime)}
+                            </span>
+                          </div>
+
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                m.diagnosticSeverity === "alert"
+                                  ? "bg-rose-500"
+                                  : "bg-cyan-400"
+                              }`}
+                              style={{ width: `${m.progressPct}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[11px] font-mono text-slate-500 flex items-center justify-between">
+                          <span>Slot kosong — siap digas MO baru</span>
+                          <span>Target {m.finalTargetMeter.toLocaleString("id-ID")}m</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                        {canEdit ? (
+                          active ? (
+                            <>
+                              <button
+                                onClick={() => onEdit(row)}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 text-slate-200 text-[11px] font-semibold transition"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => onCompleteMo(row)}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300 text-[11px] font-semibold transition"
+                              >
+                                <CheckSquare className="w-3 h-3" />
+                                Selesai
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => onOpenNewMo(row.id)}
+                              disabled={saving}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 hover:text-slate-950 text-cyan-300 text-[11px] font-semibold transition"
+                            >
+                              <Plus className="w-3 h-3" />
+                              MO
+                            </button>
+                          )
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-500">
+                            <Lock className="w-3 h-3" />
+                            READ-ONLY
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -600,20 +817,20 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden text-slate-100">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Tune & Override — {line.id}
+            <h2 className="text-base font-bold font-mono">
+              OVERRIDE TELEMETRY — {line.id}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Mesin {line.machine} • Line {line.line} • Winder {line.winderId}
+            <p className="text-xs text-slate-400 font-mono">
+              {line.machine} • WINDER {line.winderId}
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-2 rounded-lg text-slate-400 hover:bg-slate-800"
             aria-label="Tutup modal"
           >
             <X className="w-5 h-5" />
@@ -622,15 +839,15 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+            <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
               {error}
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Nomor MO Aktif Line Ini
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Nomor MO Aktif
               </label>
               <input
                 type="text"
@@ -639,21 +856,21 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                   setError("");
                   setForm({ ...form, moNumber: e.target.value });
                 }}
-                placeholder="Contoh: MO-2026-014"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                placeholder="MO-2026-014"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Status Line
               </label>
               <select
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
               >
-                <option value="RUNNING">RUNNING (24 Jam Non-Stop)</option>
+                <option value="RUNNING">RUNNING</option>
                 <option value="STANDBY">STANDBY</option>
                 <option value="PAUSED">PAUSED</option>
                 <option value="MAINTENANCE">MAINTENANCE</option>
@@ -662,27 +879,27 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Kecepatan Set Konvensional
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Speed Set (in/min)
               </label>
               <select
                 value={form.speedSetInch}
                 onChange={(e) =>
                   setForm({ ...form, speedSetInch: Number(e.target.value) })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
               >
                 {SPEED_OPTIONS.map((sp) => (
                   <option key={sp} value={sp}>
-                    {sp} inch/menit ({inchPerMinToMeterPerMin(sp).toFixed(3)} m/min)
+                    {sp} in/m ({inchPerMinToMeterPerMin(sp).toFixed(3)} m/m)
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Waktu Start (Meter 0)
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Waktu Start
               </label>
               <input
                 type="datetime-local"
@@ -690,14 +907,14 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 onChange={(e) =>
                   setForm({ ...form, startTimeLocal: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Waktu Cek Saat Ini
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Waktu Cek
               </label>
               <input
                 type="datetime-local"
@@ -705,13 +922,13 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 onChange={(e) =>
                   setForm({ ...form, checkTimeLocal: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Meter Saat Ini (m)
               </label>
               <input
@@ -722,14 +939,14 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 onChange={(e) =>
                   setForm({ ...form, currentMeter: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Meter Target Normal (m)
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Target Meter (m)
               </label>
               <input
                 type="number"
@@ -739,13 +956,13 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 onChange={(e) =>
                   setForm({ ...form, targetMeter: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+          <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
             <label className="flex items-center gap-2.5 text-sm font-medium cursor-pointer">
               <input
                 type="checkbox"
@@ -753,41 +970,36 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
                 onChange={(e) =>
                   setForm({ ...form, extendEnabled: e.target.checked })
                 }
-                className="w-4 h-4 rounded accent-indigo-600"
+                className="w-4 h-4 rounded accent-cyan-400"
               />
-              Extend Target Produksi (Tambah Meter)
+              Extend Target Produksi
             </label>
 
             {form.extendEnabled && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Nilai Extend Target (meter tambahan)
-                </label>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={form.extendMeters}
-                  onChange={(e) =>
-                    setForm({ ...form, extendMeters: e.target.value })
-                  }
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
-                  placeholder="Contoh: 1200"
-                />
-              </div>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={form.extendMeters}
+                onChange={(e) =>
+                  setForm({ ...form, extendMeters: e.target.value })
+                }
+                className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-mono"
+                placeholder="Meter tambahan (contoh: 1200)"
+              />
             )}
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Catatan Operator / Engineer
+            <label className="block text-xs font-semibold text-slate-300 mb-1">
+              Catatan Lapangan
             </label>
             <input
               type="text"
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="Contoh: cek tension winder, ganti bobbin..."
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+              placeholder="Tension winder, ganti bobbin, dll."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
             />
           </div>
 
@@ -796,16 +1008,16 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
               type="button"
               onClick={onClose}
               disabled={isSaving}
-              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white shadow-sm"
+              className="px-5 py-2 rounded-xl text-sm font-semibold bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950"
             >
-              {isSaving ? "Menyimpan..." : "Simpan ke Supabase"}
+              {isSaving ? "Menyimpan..." : "Commit ke Supabase"}
             </button>
           </div>
         </form>
@@ -815,7 +1027,7 @@ function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
 }
 
 // ============================================================================
-// KOMPONEN MODAL INPUT MO BARU (PER LINE: L1, L2, L3)
+// KOMPONEN MODAL INPUT MO BARU
 // ============================================================================
 function NewMoModal({
   lines,
@@ -843,7 +1055,7 @@ function NewMoModal({
     }
     const target = Number(form.targetMeter);
     if (!Number.isFinite(target) || target <= 0) {
-      setError("Target meter harus lebih besar dari 0.");
+      setError("Target meter harus > 0.");
       return;
     }
     const startMs = new Date(form.startTimeLocal).getTime();
@@ -874,20 +1086,18 @@ function NewMoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Launch MO Baru
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Nomor MO wajib unik — tidak boleh bentrok dengan MO aktif maupun riwayat
+            <h2 className="text-base font-bold font-mono">LAUNCH MO BARU</h2>
+            <p className="text-xs text-slate-400">
+              ID MO harus unik — tidak boleh tabrakan dengan MO aktif atau arsip
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-2 rounded-lg text-slate-400 hover:bg-slate-800"
             aria-label="Tutup modal MO baru"
           >
             <X className="w-5 h-5" />
@@ -896,21 +1106,23 @@ function NewMoModal({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+            <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
               {error}
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1">Line</label>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Line Target
+              </label>
               <select
                 value={form.lineCode}
                 onChange={(e) => {
                   setError("");
                   setForm({ ...form, lineCode: e.target.value });
                 }}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
               >
                 {lines.map((l) => (
                   <option key={l.id} value={l.id}>
@@ -922,7 +1134,7 @@ function NewMoModal({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Nomor MO
               </label>
               <input
@@ -932,14 +1144,14 @@ function NewMoModal({
                   setError("");
                   setForm({ ...form, moNumber: e.target.value });
                 }}
-                placeholder="Contoh: MO-2026-015"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                placeholder="MO-2026-015"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Target Meter (m)
               </label>
               <input
@@ -950,13 +1162,13 @@ function NewMoModal({
                 onChange={(e) =>
                   setForm({ ...form, targetMeter: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Speed Set (in/min)
               </label>
               <select
@@ -964,18 +1176,18 @@ function NewMoModal({
                 onChange={(e) =>
                   setForm({ ...form, speedSetInch: Number(e.target.value) })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
               >
                 {SPEED_OPTIONS.map((sp) => (
                   <option key={sp} value={sp}>
-                    {sp} inch/menit
+                    {sp} in/m
                   </option>
                 ))}
               </select>
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Waktu Start
               </label>
               <input
@@ -984,21 +1196,21 @@ function NewMoModal({
                 onChange={(e) =>
                   setForm({ ...form, startTimeLocal: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 required
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 Catatan
               </label>
               <input
                 type="text"
                 value={form.notes}
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                placeholder="Opsional: spesifikasi kabel / shift"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                placeholder="Spek kabel / shift"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
               />
             </div>
           </div>
@@ -1008,14 +1220,14 @@ function NewMoModal({
               type="button"
               onClick={onClose}
               disabled={isSaving}
-              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-sm"
+              className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950"
             >
               {isSaving ? "Memulai..." : "Gas MO Baru"}
             </button>
@@ -1039,6 +1251,7 @@ export default function CompositeCoreDashboard({
   const [lines, setLines] = useState(() => createSeedData());
   const [moHistory, setMoHistory] = useState([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [viewMode, setViewMode] = useState("scorecard"); // "scorecard" | "table"
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState("CONNECTING");
@@ -1146,11 +1359,8 @@ export default function CompositeCoreDashboard({
       (r) => r.metrics.diagnosticSeverity === "alert"
     ).length;
 
-    const standbyCount = enrichedLines.length - activeLines.length;
-
     return {
       activeCount: activeLines.length,
-      standbyCount,
       totalCount: enrichedLines.length,
       earliest,
       latest,
@@ -1178,9 +1388,18 @@ export default function CompositeCoreDashboard({
     });
   }, [enrichedLines, machineFilter, diagFilter, searchQuery]);
 
+  const groupedMachines = useMemo(() => {
+    const targetMachines =
+      machineFilter === "ALL" ? MACHINES : [machineFilter];
+    return targetMachines.map((m) => ({
+      machine: m,
+      lines: filteredLines.filter((r) => r.machine === m),
+    }));
+  }, [filteredLines, machineFilter]);
+
   const handleSaveLine = async (updated) => {
     if (!canEdit) {
-      showToast("Akun viewer (bos) hanya memiliki akses baca.", "error");
+      showToast("Mode viewer: akses baca saja.", "error");
       return;
     }
 
@@ -1202,12 +1421,12 @@ export default function CompositeCoreDashboard({
       await updateProductionLine(updated.id, mapUiLineToDbPayload(updated));
       await loadLines({ silent: true });
       setEditingLine(null);
-      showToast(`Data ${updated.id} tersimpan ke Supabase.`);
+      showToast(`${updated.id} terkunci & tersimpan di Supabase.`);
     } catch (err) {
       console.error("Gagal simpan ke Supabase:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
-          ? "Nomor MO sudah digunakan (ditolak database)."
+          ? "MO bentrok di database."
           : formatSupabaseError(err);
       showToast(`Gagal simpan: ${msg}`, "error");
     } finally {
@@ -1227,13 +1446,13 @@ export default function CompositeCoreDashboard({
         moHistory,
       });
       if (dupErr) {
-        showToast(`Dibatalkan: ${dupErr}`, "error");
+        showToast(`Diblokir: ${dupErr}`, "error");
         return;
       }
     }
 
     const ok = window.confirm(
-      `Tandai MO ${labelMo} pada ${row.id} (${row.winderId}) sebagai SELESAI?\nLine lain pada winder yang sama tidak akan diubah.`
+      `Tutup & arsipkan MO ${labelMo} pada ${row.id} (${row.winderId})? Line lain tetap jalan.`
     );
     if (!ok) return;
 
@@ -1281,12 +1500,12 @@ export default function CompositeCoreDashboard({
       }
 
       await loadLines({ silent: true });
-      showToast(`MO pada ${row.id} finish & masuk brankas riwayat.`);
+      showToast(`MO ${labelMo} tamat & masuk arsip.`);
     } catch (err) {
       console.error("Gagal selesaikan MO:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
-          ? `Nomor MO "${labelMo}" sudah ada di Riwayat MO Selesai (arsip dibatalkan).`
+          ? `MO "${labelMo}" sudah ada di arsip.`
           : formatSupabaseError(err);
       showToast(`Gagal selesaikan MO: ${msg}`, "error");
     } finally {
@@ -1332,12 +1551,12 @@ export default function CompositeCoreDashboard({
 
       await loadLines({ silent: true });
       setShowNewMoModal(false);
-      showToast(`MO ${moNumber} gaspol di ${lineCode}.`);
+      showToast(`MO ${moNumber} mengunci slot ${lineCode}.`);
     } catch (err) {
       console.error("Gagal mulai MO baru:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
-          ? "Nomor MO sudah digunakan (ditolak database)."
+          ? "MO bentrok di database."
           : formatSupabaseError(err);
       showToast(`Gagal mulai MO: ${msg}`, "error");
     } finally {
@@ -1357,10 +1576,10 @@ export default function CompositeCoreDashboard({
         let nextNote = l.notes || "";
         if (i % 3 === 0) {
           nextMeter = Math.round(l.currentMeter * 1.16);
-          nextNote = "Simulasi lonjakan counter winder (+16%)";
+          nextNote = "Simulasi counter over-hot (+16%)";
         } else if (i % 4 === 0) {
           nextMeter = Math.round(l.currentMeter * 0.84);
-          nextNote = "Simulasi slip / drift speed (-16%)";
+          nextNote = "Simulasi slip / drift (-16%)";
         }
         await updateProductionLine(l.id, {
           last_checked_at: nowIso,
@@ -1369,7 +1588,7 @@ export default function CompositeCoreDashboard({
         });
       }
       await loadLines({ silent: true });
-      showToast("Simulasi anomali tersimpan ke Supabase.");
+      showToast("Simulasi drift tersimpan ke Supabase.");
     } catch (err) {
       showToast(`Gagal simulasi: ${formatSupabaseError(err)}`, "error");
     } finally {
@@ -1392,7 +1611,7 @@ export default function CompositeCoreDashboard({
         )
       );
       await loadLines({ silent: true });
-      showToast("Target 15 line di-reset ke 7360 m di Supabase.");
+      showToast("Target 15 line balik ke 7360 m.");
     } catch (err) {
       showToast(`Gagal reset: ${formatSupabaseError(err)}`, "error");
     } finally {
@@ -1454,43 +1673,43 @@ export default function CompositeCoreDashboard({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `jadwal-produksi-composite-core-${new Date()
+    a.download = `composite-core-telemetry-${new Date()
       .toISOString()
       .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast("File CSV berhasil diunduh.");
+    showToast("CSV siap dianalisis.");
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 selection:bg-indigo-500/30">
-      <header className="sticky top-0 z-30 bg-slate-950/85 backdrop-blur-xl border-b border-slate-800/90">
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* HEADER */}
+      <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur-md border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex items-start sm:items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-600 to-fuchsia-600 text-white shadow-lg shadow-indigo-950/60">
+            <div className="p-2.5 rounded-xl bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/20">
               <Factory className="w-6 h-6" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black tracking-tight bg-gradient-to-r from-white via-slate-100 to-indigo-300 bg-clip-text text-transparent">
-                  COMPOSITE CORE COMMAND DECK
+                <h1 className="text-lg sm:text-xl font-black tracking-tight uppercase">
+                  Composite Core // Command Deck
                 </h1>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  <Radio className="w-3 h-3" />
-                  {realtimeStatus}
+                <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  LIVE: {realtimeStatus}
                 </span>
                 <span
-                  className={`px-2 py-0.5 text-[11px] font-bold rounded-full uppercase tracking-wider ${
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded-full uppercase ${
                     canEdit
-                      ? "bg-indigo-500/20 text-indigo-300 border border-indigo-400/30"
+                      ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
                       : "bg-slate-800 text-slate-300 border border-slate-700"
                   }`}
                 >
                   {userRole}
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line • Winder W1–W10 • Live Tick 60s
+              <p className="text-xs font-mono text-slate-400">
+                {userEmail ? `${userEmail} • ` : ""}5 RIGS • 15 LANES • W1–W10 • 60S PULSE
               </p>
             </div>
           </div>
@@ -1498,11 +1717,9 @@ export default function CompositeCoreDashboard({
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => loadLines({ silent: false })}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700"
             >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
-              />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               Sync
             </button>
             {canEdit && (
@@ -1513,40 +1730,40 @@ export default function CompositeCoreDashboard({
                     setShowNewMoModal(true);
                   }}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-400 hover:bg-emerald-300 text-slate-950 disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Launch MO
+                  Gas MO Baru
                 </button>
                 <button
                   onClick={handleSimulateDrift}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-50 transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 disabled:opacity-50"
                 >
                   <Zap className="w-3.5 h-3.5" />
-                  Drill Anomali
+                  Inject Drift
                 </button>
                 <button
                   onClick={handleResetTargets}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 disabled:opacity-50 transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 disabled:opacity-50"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Reset Target
+                  Reset 7360m
                 </button>
               </>
             )}
             <button
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950"
             >
               <Download className="w-3.5 h-3.5" />
-              Dump CSV
+              CSV
             </button>
             {typeof onLogout === "function" && (
               <button
                 onClick={onLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Keluar
@@ -1558,10 +1775,10 @@ export default function CompositeCoreDashboard({
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-xl flex items-center gap-2 max-w-md border ${
+          className={`fixed bottom-5 right-5 z-50 text-xs font-mono font-semibold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 max-w-md border ${
             toast.type === "error"
-              ? "bg-rose-950 border-rose-500/50 text-rose-200"
-              : "bg-slate-900 border-indigo-500/40"
+              ? "bg-rose-950 text-rose-200 border-rose-600"
+              : "bg-slate-900 text-cyan-200 border-cyan-500/50"
           }`}
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1570,95 +1787,123 @@ export default function CompositeCoreDashboard({
       )}
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* KPI STRIP */}
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-sm relative overflow-hidden">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-medium mb-2">
-              <span>Line Ngegas / Standby</span>
-              <Activity className="w-4 h-4 text-emerald-400" />
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+            <div className="flex items-center justify-between text-slate-400 text-xs font-mono uppercase mb-2">
+              <span>Active Lanes</span>
+              <Activity className="w-4 h-4 text-cyan-400" />
             </div>
-            <div className="text-2xl font-black text-white">
-              {kpis.activeCount}{" "}
-              <span className="text-sm font-normal text-slate-400">
-                / {kpis.totalCount} aktif
-              </span>
+            <div className="text-2xl font-black font-mono text-white">
+              {kpis.activeCount} / {kpis.totalCount}
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              {kpis.standbyCount} line standby menunggu MO
+            <p className="text-xs text-slate-500 mt-1">
+              W1–W10 • L2 & L3 berbagi winder, MO tetap pisah
             </p>
           </div>
 
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-medium mb-2">
-              <span>Window Finish Terdekat</span>
-              <Clock className="w-4 h-4 text-indigo-400" />
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+            <div className="flex items-center justify-between text-slate-400 text-xs font-mono uppercase mb-2">
+              <span>Finish Window</span>
+              <Clock className="w-4 h-4 text-emerald-400" />
             </div>
-            <div className="text-sm font-bold text-white">
+            <div className="text-sm font-bold font-mono text-white">
               {kpis.earliest
-                ? `${kpis.earliest.id}: ${formatDateTimeId(kpis.earliest.eta)}`
-                : "Belum ada MO aktif"}
+                ? `FIRST ${kpis.earliest.id}: ${formatDateTimeId(kpis.earliest.eta)}`
+                : "NO ACTIVE ETA"}
             </div>
-            <div className="text-xs text-slate-400 mt-1">
-              Ekor:{" "}
+            <div className="text-xs font-mono text-slate-400 mt-1">
+              TAIL:{" "}
               {kpis.latest
                 ? `${kpis.latest.id} (${formatDateTimeId(kpis.latest.eta)})`
                 : "-"}
             </div>
           </div>
 
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-medium mb-2">
-              <span>Avg Deviasi Pace</span>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+            <div className="flex items-center justify-between text-slate-400 text-xs font-mono uppercase mb-2">
+              <span>Avg Variance</span>
               <Gauge className="w-4 h-4 text-amber-400" />
             </div>
-            <div className="text-2xl font-black text-white">
+            <div
+              className={`text-2xl font-black font-mono ${
+                Math.abs(kpis.avgVariance) >= 10 ? "text-amber-400" : "text-emerald-400"
+              }`}
+            >
               {kpis.avgVariance >= 0 ? "+" : ""}
               {kpis.avgVariance.toFixed(1)}%
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              VS kecepatan set konvensional
+            <p className="text-xs text-slate-500 mt-1">
+              Selisih aktual vs setpoint konvensional
             </p>
           </div>
 
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-sm">
-            <div className="flex items-center justify-between text-slate-400 text-xs font-medium mb-2">
-              <span>Red Alert Winder</span>
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+            <div className="flex items-center justify-between text-slate-400 text-xs font-mono uppercase mb-2">
+              <span>Heat Alerts</span>
+              <ShieldAlert className="w-4 h-4 text-rose-400" />
             </div>
-            <div className="text-2xl font-black text-rose-400">
-              {kpis.anomalyCount} Alert
+            <div
+              className={`text-2xl font-black font-mono ${
+                kpis.anomalyCount > 0 ? "text-rose-400" : "text-emerald-400"
+              }`}
+            >
+              {kpis.anomalyCount} FLAG
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Deviasi ≥12% pada line yang jalan
+            <p className="text-xs text-slate-500 mt-1">
+              Variansi ≥12% butuh inspeksi cepat
             </p>
           </div>
         </section>
 
-        {/* RADAR UTAMA: MONITORING DETAIL 5 MESIN × 3 LINE */}
-        <section className="bg-slate-900/95 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-800 bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950/50 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        {/* MONITORING 5 MESIN × 3 LINE — SCORECARD & TABLE */}
+        <section className="bg-slate-900/70 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                <h2 className="text-base font-extrabold tracking-tight text-white">
-                  Radar Line — 5 Mesin × 3 Line (15 Line)
-                </h2>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <h2 className="text-base font-black uppercase tracking-wide text-white">
+                Machine Scorecard — 5 Mesin × 3 Line (15 Line)
+              </h2>
+              <p className="text-xs text-slate-400">
                 {canEdit
-                  ? "Tiap line pegang MO sendiri (L2 & L3 boleh beda MO, dilarang kembar). Line STANDBY terkunci untuk Edit—langsung gas + MO."
-                  : "Mode Intip Eksekutif: live feed baca saja tanpa intervensi."}
+                  ? "Setiap lane punya MO unik. Slot STANDBY dikunci dari Edit — langsung Gas + MO."
+                  : "Read-only telemetry feed untuk pemantauan pimpinan."}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center bg-slate-950 border border-slate-800 p-1 rounded-xl">
+                <button
+                  onClick={() => setViewMode("scorecard")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                    viewMode === "scorecard"
+                      ? "bg-cyan-400 text-slate-950"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Scorecard
+                </button>
+                <button
+                  onClick={() => setViewMode("table")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                    viewMode === "table"
+                      ? "bg-cyan-400 text-slate-950"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  Tabel
+                </button>
+              </div>
+
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter MO, M1-L1, W1..."
-                  className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-700 bg-slate-950 text-slate-100 placeholder:text-slate-500 text-xs w-48 focus:outline-none focus:border-indigo-500"
+                  placeholder="MO, M1-L1, W1..."
+                  className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-700 bg-slate-950 text-xs w-44 font-mono"
                 />
               </div>
 
@@ -1667,13 +1912,13 @@ export default function CompositeCoreDashboard({
                   <button
                     key={m}
                     onClick={() => setMachineFilter(m)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold ${
                       machineFilter === m
-                        ? "bg-indigo-600 text-white shadow-xs"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-slate-800 text-cyan-400"
+                        : "text-slate-400 hover:text-white"
                     }`}
                   >
-                    {m === "ALL" ? "All" : m}
+                    {m === "ALL" ? "ALL" : m}
                   </button>
                 ))}
               </div>
@@ -1681,266 +1926,266 @@ export default function CompositeCoreDashboard({
               <select
                 value={diagFilter}
                 onChange={(e) => setDiagFilter(e.target.value)}
-                className="rounded-xl border border-slate-700 bg-slate-950 text-slate-200 px-3 py-1.5 text-xs font-medium"
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-mono"
               >
-                <option value="ALL">Semua Sinyal</option>
-                <option value="ALERT">Red Alert Saja</option>
-                <option value="EXTEND">Extend Target Saja</option>
+                <option value="ALL">ALL FLAGS</option>
+                <option value="ALERT">ALERT ONLY</option>
+                <option value="EXTEND">EXTENDED</option>
               </select>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-950/70 text-slate-400 border-b border-slate-800 uppercase tracking-wider text-[10px]">
-                  <th className="py-3 px-3 font-semibold">Line & MO</th>
-                  <th className="py-3 px-3 font-semibold">Status & Winder</th>
-                  <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
-                  <th className="py-3 px-3 font-semibold">Meter / Target</th>
-                  <th className="py-3 px-3 font-semibold">Meter Live/Set</th>
-                  <th className="py-3 px-3 font-semibold">Speed Set</th>
-                  <th className="py-3 px-3 font-semibold">Speed Aktual</th>
-                  <th className="py-3 px-3 font-semibold">Variansi</th>
-                  <th className="py-3 px-3 font-semibold">ETA Aktual / Set</th>
-                  <th className="py-3 px-3 font-semibold">Diagnostik</th>
-                  <th className="py-3 px-3 font-semibold text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80">
-                {filteredLines.map((row) => {
-                  const active = hasActiveMo(row);
-                  const m = row.metrics;
-                  const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
+          {viewMode === "scorecard" ? (
+            <MachineScorecardGrid
+              groupedMachines={groupedMachines}
+              canEdit={canEdit}
+              saving={saving}
+              onEdit={(row) => setEditingLine(row)}
+              onCompleteMo={handleCompleteMo}
+              onOpenNewMo={(lineId) => {
+                setNewMoLineId(lineId);
+                setShowNewMoModal(true);
+              }}
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-950 text-slate-400 font-mono border-b border-slate-800">
+                    <th className="py-3 px-3 font-semibold">Line & MO</th>
+                    <th className="py-3 px-3 font-semibold">Status & Winder</th>
+                    <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
+                    <th className="py-3 px-3 font-semibold">Meter / Target</th>
+                    <th className="py-3 px-3 font-semibold">Meter Live/Set</th>
+                    <th className="py-3 px-3 font-semibold">Speed Set</th>
+                    <th className="py-3 px-3 font-semibold">Speed Aktual</th>
+                    <th className="py-3 px-3 font-semibold">Variansi</th>
+                    <th className="py-3 px-3 font-semibold">ETA Aktual / Set</th>
+                    <th className="py-3 px-3 font-semibold">Diagnostik</th>
+                    <th className="py-3 px-3 font-semibold text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {filteredLines.map((row) => {
+                    const active = hasActiveMo(row);
+                    const m = row.metrics;
+                    const statusLabel = row.status === "PAUSED" ? "STANDBY" : row.status;
 
-                  return (
-                    <tr
-                      key={row.id}
-                      className={`transition ${
-                        active
-                          ? "hover:bg-slate-800/50"
-                          : "bg-slate-950/35 hover:bg-slate-800/30"
-                      }`}
-                    >
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-bold text-white">
-                            {row.id}
-                          </span>
-                          {row.isSharedWinder && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                              Twin Winder
+                    return (
+                      <tr key={row.id} className="hover:bg-slate-800/40">
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-white">
+                              {row.id}
                             </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono text-indigo-400 font-medium mt-0.5">
-                          {active ? row.moNumber : "NO-MO • IDLE"}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              active
-                                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-                                : "bg-slate-600"
-                            }`}
-                          />
-                          <span className="font-semibold text-slate-100">
-                            {statusLabel}
-                          </span>
-                        </div>
-                        <div className="text-[11px] font-mono text-slate-400">
-                          {row.winderId}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap text-slate-300">
-                        {active ? (
-                          <>
-                            <div>Start: {formatDateTimeId(row.startTime)}</div>
-                            <div className="text-[11px] text-slate-500">
-                              Cek: {formatDateTimeId(row.checkTime)}
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="font-bold text-white">
-                          {Number(row.currentMeter || 0).toLocaleString("id-ID")} m
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Target: {m.finalTargetMeter.toLocaleString("id-ID")} m
-                          {active && row.extendEnabled && (
-                            <span className="ml-1 text-indigo-400 font-semibold">
-                              (+{row.extendMeters})
-                            </span>
-                          )}
-                        </div>
-                        <div className="w-24 h-1.5 bg-slate-800 rounded-full mt-1 overflow-hidden">
-                          <div
-                            className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full"
-                            style={{ width: `${active ? m.progressPct : 0}%` }}
-                          />
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {active && m.liveMeterEstimate !== null ? (
-                          <>
-                            <div className="font-bold text-emerald-300">
-                              {Math.round(m.liveMeterEstimate).toLocaleString("id-ID")} m
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Set: {Math.round(m.expectedMeterAtCheck).toLocaleString("id-ID")} m
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        {active && row.speedSetInch ? (
-                          <>
-                            <div className="text-slate-200">{row.speedSetInch} in/m</div>
-                            <div className="text-[11px] text-slate-500">
-                              {m.speedSetMpm?.toFixed(3)} m/m
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        {active && m.actualIpm !== null ? (
-                          <>
-                            <div className="text-slate-200">{m.actualIpm.toFixed(1)} in/m</div>
-                            <div className="text-[11px] text-slate-500">
-                              {m.actualMpm?.toFixed(3)} m/m
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap font-mono">
-                        {active ? (
-                          <span
-                            className={`inline-flex items-center gap-0.5 font-bold ${
-                              m.variancePct >= 0
-                                ? "text-amber-400"
-                                : "text-sky-400"
-                            }`}
-                          >
-                            {m.variancePct >= 0 ? (
-                              <TrendingUp className="w-3.5 h-3.5" />
-                            ) : (
-                              <TrendingDown className="w-3.5 h-3.5" />
+                            {row.isSharedWinder && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 text-slate-400">
+                                SH
+                              </span>
                             )}
-                            {m.variancePct >= 0 ? "+" : ""}
-                            {m.variancePct.toFixed(1)}%
-                          </span>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {active && m.etaActualMs ? (
-                          <>
-                            <div className="font-semibold text-white">
-                              {formatDateTimeId(m.etaActualMs)}
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Set: {m.etaSetMs ? formatDateTimeId(m.etaSetMs) : "-"}
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-slate-600">-</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 max-w-[210px]">
-                        <span
-                          className={`inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-semibold border ${
-                            !active
-                              ? "bg-slate-800/80 text-slate-400 border-slate-700"
-                              : m.diagnosticSeverity === "alert"
-                              ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
-                              : m.diagnosticSeverity === "warn"
-                              ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                              : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                          }`}
-                        >
-                          {m.diagnosticLabel}
-                        </span>
-                        {active && row.notes && (
-                          <div className="text-[11px] text-slate-400 mt-1 truncate">
-                            {row.notes}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
-                        {canEdit ? (
-                          active ? (
+                          <div className="text-[11px] font-mono text-cyan-400">
+                            {active ? row.moNumber : "IDLE"}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                active ? "bg-emerald-400" : "bg-slate-600"
+                              }`}
+                            />
+                            <span className="font-mono font-medium">
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {row.winderId}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono text-slate-300">
+                          {active ? (
                             <>
-                              <button
-                                onClick={() => setEditingLine(row)}
-                                disabled={saving}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white text-xs font-semibold transition"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                Edit
-                              </button>
-                              <button
-                                onClick={() => handleCompleteMo(row)}
-                                disabled={saving}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/30 text-xs font-semibold transition"
-                              >
-                                <CheckSquare className="w-3.5 h-3.5" />
-                                Selesai
-                              </button>
+                              <div>Start: {formatDateTimeId(row.startTime)}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Cek: {formatDateTimeId(row.checkTime)}
+                              </div>
                             </>
                           ) : (
-                            <button
-                              onClick={() => {
-                                setNewMoLineId(row.id);
-                                setShowNewMoModal(true);
-                              }}
-                              disabled={saving}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-semibold transition"
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          <div className="font-semibold text-white">
+                            {Number(row.currentMeter || 0).toLocaleString("id-ID")} m
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Target: {m.finalTargetMeter.toLocaleString("id-ID")} m
+                            {active && row.extendEnabled && (
+                              <span className="ml-1 text-cyan-400 font-semibold">
+                                (+{row.extendMeters})
+                              </span>
+                            )}
+                          </div>
+                          <div className="w-24 h-1.5 bg-slate-800 rounded-full mt-1 overflow-hidden">
+                            <div
+                              className="h-full bg-cyan-400 rounded-full"
+                              style={{ width: `${active ? m.progressPct : 0}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          {active && m.liveMeterEstimate !== null ? (
+                            <>
+                              <div className="font-semibold text-cyan-300">
+                                {Math.round(m.liveMeterEstimate).toLocaleString("id-ID")} m
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Set: {Math.round(m.expectedMeterAtCheck).toLocaleString("id-ID")} m
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          {active && row.speedSetInch ? (
+                            <>
+                              <div>{row.speedSetInch} in/m</div>
+                              <div className="text-[11px] text-slate-500">
+                                {m.speedSetMpm?.toFixed(3)} m/m
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          {active && m.actualIpm !== null ? (
+                            <>
+                              <div>{m.actualIpm.toFixed(1)} in/m</div>
+                              <div className="text-[11px] text-slate-500">
+                                {m.actualMpm?.toFixed(3)} m/m
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          {active ? (
+                            <span
+                              className={`inline-flex items-center gap-0.5 font-semibold ${
+                                m.variancePct >= 0 ? "text-amber-400" : "text-cyan-400"
+                              }`}
                             >
-                              <Plus className="w-3.5 h-3.5" />
-                              + MO
-                            </button>
-                          )
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-500 text-xs font-medium">
-                            <Lock className="w-3.5 h-3.5" />
-                            Locked
+                              {m.variancePct >= 0 ? (
+                                <TrendingUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <TrendingDown className="w-3.5 h-3.5" />
+                              )}
+                              {m.variancePct >= 0 ? "+" : ""}
+                              {m.variancePct.toFixed(1)}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap font-mono">
+                          {active && m.etaActualMs ? (
+                            <>
+                              <div className="font-semibold text-white">
+                                {formatDateTimeId(m.etaActualMs)}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Set: {m.etaSetMs ? formatDateTimeId(m.etaSetMs) : "-"}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 max-w-[210px]">
+                          <span
+                            className={`inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-mono font-bold ${
+                              m.diagnosticSeverity === "alert"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : m.diagnosticSeverity === "warn"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : active
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {active ? m.diagnosticLabel : "STANDBY"}
                           </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
+                          {canEdit ? (
+                            active ? (
+                              <>
+                                <button
+                                  onClick={() => setEditingLine(row)}
+                                  disabled={saving}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-400 hover:text-slate-950 text-xs font-semibold transition"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => handleCompleteMo(row)}
+                                  disabled={saving}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-400 hover:text-slate-950 text-emerald-300 text-xs font-semibold transition"
+                                >
+                                  <CheckSquare className="w-3.5 h-3.5" />
+                                  Selesai
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  setNewMoLineId(row.id);
+                                  setShowNewMoModal(true);
+                                }}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 hover:text-slate-950 text-cyan-300 text-xs font-semibold transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                MO
+                              </button>
+                            )
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-500 text-xs font-mono">
+                              <Lock className="w-3.5 h-3.5" />
+                              READ-ONLY
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
 
+        {/* GRAFIK */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <EtaComparisonChart rows={enrichedLines} nowTick={nowTick} />
           <MachineVarianceChart rows={enrichedLines} />
         </section>
 
-        <section className="bg-slate-900/95 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        {/* ARSIP MO SELESAI */}
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center gap-2">
-            <History className="w-5 h-5 text-indigo-400" />
+            <History className="w-5 h-5 text-cyan-400" />
             <div>
-              <h2 className="text-base font-bold text-white">
-                Brankas MO Selesai
+              <h2 className="text-base font-black uppercase tracking-wide text-white">
+                Black Box Archive — MO Selesai
               </h2>
-              <p className="text-xs text-slate-400">
-                Arsip permanen dari <code>mo_history</code> — satu MO, satu rekor.
+              <p className="text-xs text-slate-400 font-mono">
+                mo_history • deduplicated • no replay allowed
               </p>
             </div>
           </div>
@@ -1948,48 +2193,43 @@ export default function CompositeCoreDashboard({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-950/70 text-slate-400 border-b border-slate-800 uppercase tracking-wider text-[10px]">
+                <tr className="bg-slate-950 text-slate-400 font-mono border-b border-slate-800">
                   <th className="py-2.5 px-3 font-semibold">No. MO</th>
                   <th className="py-2.5 px-3 font-semibold">Line</th>
                   <th className="py-2.5 px-3 font-semibold">Winder</th>
                   <th className="py-2.5 px-3 font-semibold">Meter / Target</th>
                   <th className="py-2.5 px-3 font-semibold">Speed Set</th>
-                  <th className="py-2.5 px-3 font-semibold">Finish</th>
+                  <th className="py-2.5 px-3 font-semibold">Selesai</th>
                   <th className="py-2.5 px-3 font-semibold">Catatan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
                 {moHistory.length === 0 ? (
                   <tr>
-                    <td
-                      colSpan={7}
-                      className="py-6 px-4 text-center text-slate-500"
-                    >
-                      Belum ada MO yang masuk brankas riwayat.
+                    <td colSpan={7} className="py-6 px-4 text-center text-slate-500 font-mono">
+                      ARCHIVE EMPTY
                     </td>
                   </tr>
                 ) : (
                   moHistory.map((h) => (
-                    <tr key={h.id} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 px-3 font-mono font-semibold text-indigo-300">
+                    <tr key={h.id} className="hover:bg-slate-800/30">
+                      <td className="py-2.5 px-3 font-mono font-bold text-cyan-300">
                         {h.mo_number}
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-200">
-                        {h.unit_label}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-400">
+                      <td className="py-2.5 px-3 font-mono">{h.unit_label}</td>
+                      <td className="py-2.5 px-3 font-mono">
                         {h.winder_id
                           ? String(h.winder_id).match(/^W(10|[1-9])/i)?.[0]?.toUpperCase() || h.winder_id
                           : "-"}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-200">
+                      <td className="py-2.5 px-3 font-mono">
                         {Number(h.total_meter || 0).toLocaleString("id-ID")} /{" "}
                         {Number(h.target_meter || 0).toLocaleString("id-ID")} m
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-300">
+                      <td className="py-2.5 px-3 font-mono">
                         {h.set_speed_ipm ? `${h.set_speed_ipm} in/m` : "-"}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-300">
+                      <td className="py-2.5 px-3 font-mono text-slate-400">
                         {formatDateTimeId(h.finished_at)}
                       </td>
                       <td className="py-2.5 px-3 text-slate-400">
@@ -2003,11 +2243,11 @@ export default function CompositeCoreDashboard({
           </div>
         </section>
 
-        <footer className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex items-start gap-2.5">
-          <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-          <div>
-            <strong className="text-slate-200">Telemetry Note:</strong>{" "}
-            Sinkronisasi realtime via Supabase <code>production_lines</code>, tick kalkulasi <code>Meter Live/Set</code> tiap 60 detik, dan proteksi MO unik di UI + PostgreSQL.
+        <footer className="bg-slate-900 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+          <div className="font-mono">
+            <strong className="text-slate-200">TELEMETRY RULE:</strong>{" "}
+            Supabase Realtime + 60s pulse • W1–W10 • Anti-duplikat MO aktif & arsip.
           </div>
         </footer>
       </main>
