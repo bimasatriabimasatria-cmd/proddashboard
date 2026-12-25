@@ -38,6 +38,21 @@ const SPEED_OPTIONS = [54, 42]; // inch / menit
 const STATUS_OPTIONS = ["RUNNING", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 
+function getWinderCode(machineNo, lineNo) {
+  const m = Number(machineNo);
+  const l = Number(lineNo);
+  if (!Number.isFinite(m) || m < 1 || m > 5) return "W1";
+  const base = (m - 1) * 2;
+  return l === 1 ? `W${base + 1}` : `W${base + 2}`;
+}
+
+function normalizeWinderId(rawWinderId, machineNo, lineNo) {
+  const fallback = getWinderCode(machineNo, lineNo);
+  if (!rawWinderId) return fallback;
+  const match = String(rawWinderId).trim().toUpperCase().match(/^W(10|[1-9])\b/);
+  return match ? `W${match[1]}` : fallback;
+}
+
 function normalizeMo(value) {
   return String(value || "")
     .trim()
@@ -107,8 +122,9 @@ function formatDateTimeId(dateInput) {
 // ============================================================================
 function mapDbRowToUiLine(row) {
   const lineNo = Number(row.line_no ?? 1);
-  const rawMachine = String(row.machine_no ?? "");
-  const machine = rawMachine.startsWith("M") ? rawMachine : `M${rawMachine}`;
+  const rawMachine = String(row.machine_no ?? "").replace(/^M/i, "");
+  const machineNum = Number(rawMachine) || 1;
+  const machine = `M${machineNum}`;
   const isSharedWinder = lineNo === 2 || lineNo === 3;
   const rawStatus = String(row.status || "RUNNING").toUpperCase();
   const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
@@ -117,7 +133,7 @@ function mapDbRowToUiLine(row) {
     id: row.line_code,
     machine,
     line: lineNo,
-    winderId: row.winder_id || (lineNo === 1 ? `${machine}-W1` : `${machine}-W23`),
+    winderId: normalizeWinderId(row.winder_id, machineNum, lineNo),
     isSharedWinder,
     moNumber: row.mo_number || "",
     status,
@@ -136,9 +152,11 @@ function mapDbRowToUiLine(row) {
 function mapUiLineToDbPayload(updated) {
   const rawStatus = String(updated.status || "RUNNING").toUpperCase();
   const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
+  const machineNum = Number(String(updated.machine || "M1").replace(/^M/i, "")) || 1;
 
   return {
     mo_number: updated.moNumber ? updated.moNumber.trim() : null,
+    winder_id: normalizeWinderId(updated.winderId, machineNum, updated.line),
     status,
     set_speed_ipm: Number(updated.speedSetInch),
     started_at: updated.startTime,
@@ -157,14 +175,14 @@ function createSeedData() {
   const rows = [];
 
   MACHINES.forEach((machine, mIdx) => {
+    const machineNum = mIdx + 1;
     for (let line = 1; line <= 3; line += 1) {
-      const winderNum = mIdx * 2 + (line === 1 ? 1 : 2);
       const isSharedWinder = line === 2 || line === 3;
       rows.push({
         id: `${machine}-L${line}`,
         machine,
         line,
-        winderId: isSharedWinder ? `W${winderNum} (L2+L3)` : `W${winderNum} (L1)`,
+        winderId: getWinderCode(machineNum, line),
         isSharedWinder,
         moNumber: "",
         status: "RUNNING",
@@ -854,7 +872,7 @@ function NewMoModal({
               >
                 {lines.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.id} ({l.status}
+                    {l.id} ({l.winderId} • {l.status}
                     {l.moNumber ? ` • ${l.moNumber}` : ""})
                   </option>
                 ))}
@@ -1135,7 +1153,7 @@ export default function CompositeCoreDashboard({
     if (!canEdit) return;
     const labelMo = row.moNumber || "(tanpa nomor MO)";
     const ok = window.confirm(
-      `Tandai MO ${labelMo} pada ${row.id} sebagai SELESAI?\nLine lain pada winder yang sama tidak akan diubah.`
+      `Tandai MO ${labelMo} pada ${row.id} (${row.winderId}) sebagai SELESAI?\nLine lain pada winder yang sama tidak akan diubah.`
     );
     if (!ok) return;
 
@@ -1288,7 +1306,7 @@ export default function CompositeCoreDashboard({
       "MO_Aktif",
       "Mesin",
       "Line",
-      "Winder_ID",
+      "Winder",
       "Status",
       "Speed_Set_in_min",
       "Actual_Speed_in_min",
@@ -1368,7 +1386,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line (MO unik per line, winder sharing di L2 & L3)
+                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line • Winder W1–W10 (sharing di L2 & L3)
               </p>
             </div>
           </div>
@@ -1456,7 +1474,7 @@ export default function CompositeCoreDashboard({
               {kpis.activeCount} / {kpis.totalCount} Line
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              10 Winder terpasang (L2 & L3 sharing)
+              Winder W1–W10 (L2 & L3 sharing)
             </p>
           </div>
 
@@ -1531,7 +1549,7 @@ export default function CompositeCoreDashboard({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari MO, M1-L1, W2..."
+                  placeholder="Cari MO, M1-L1, W1..."
                   className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48"
                 />
               </div>
@@ -1612,7 +1630,7 @@ export default function CompositeCoreDashboard({
                           />
                           <span className="font-medium">{row.status}</span>
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] font-mono text-slate-500">
                           {row.winderId}
                         </div>
                       </td>
@@ -1762,6 +1780,7 @@ export default function CompositeCoreDashboard({
                 <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <th className="py-2.5 px-3 font-semibold">No. MO</th>
                   <th className="py-2.5 px-3 font-semibold">Line</th>
+                  <th className="py-2.5 px-3 font-semibold">Winder</th>
                   <th className="py-2.5 px-3 font-semibold">Meter / Target</th>
                   <th className="py-2.5 px-3 font-semibold">Speed Set</th>
                   <th className="py-2.5 px-3 font-semibold">Selesai</th>
@@ -1772,7 +1791,7 @@ export default function CompositeCoreDashboard({
                 {moHistory.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="py-6 px-4 text-center text-slate-400"
                     >
                       Belum ada riwayat MO selesai.
@@ -1785,6 +1804,11 @@ export default function CompositeCoreDashboard({
                         {h.mo_number}
                       </td>
                       <td className="py-2.5 px-3 font-mono">{h.unit_label}</td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {normalizeWinderId(h.winder_id, 1, 1) && h.winder_id
+                          ? String(h.winder_id).match(/^W(10|[1-9])/i)?.[0]?.toUpperCase() || h.winder_id
+                          : "-"}
+                      </td>
                       <td className="py-2.5 px-3">
                         {Number(h.total_meter || 0).toLocaleString("id-ID")} /{" "}
                         {Number(h.target_meter || 0).toLocaleString("id-ID")} m
@@ -1812,7 +1836,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan validasi keunikan MO di UI & PostgreSQL.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code> dan validasi keunikan MO.
           </div>
         </footer>
       </main>
