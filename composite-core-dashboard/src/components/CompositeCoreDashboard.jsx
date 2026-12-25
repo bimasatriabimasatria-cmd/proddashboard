@@ -37,6 +37,7 @@ const DEFAULT_TARGET_METERS = 7360;
 const SPEED_OPTIONS = [54, 42]; // inch / menit
 const STATUS_OPTIONS = ["RUNNING", "STANDBY", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
+const LIVE_TICK_MS = 60_000;
 
 function formatSupabaseError(err) {
   if (!err) return "Error tidak diketahui";
@@ -216,7 +217,7 @@ function createSeedData() {
 // ============================================================================
 // PERHITUNGAN METRIK PRODUKSI PER LINE
 // ============================================================================
-function computeLineMetrics(line) {
+function computeLineMetrics(line, nowMs = Date.now()) {
   const active = hasActiveMo(line);
   const finalTargetMeter =
     Number(line.targetMeter || DEFAULT_TARGET_METERS) +
@@ -232,6 +233,7 @@ function computeLineMetrics(line) {
       elapsedHours: 0,
       speedSetMpm: null,
       expectedMeterAtCheck: 0,
+      liveMeterEstimate: null,
       actualMpm: null,
       actualIpm: null,
       variancePct: 0,
@@ -260,6 +262,9 @@ function computeLineMetrics(line) {
 
   const actualMpm = line.currentMeter / elapsedMinutes;
   const actualIpm = meterPerMinToInchPerMin(actualMpm);
+
+  const nowElapsedMinutes = Math.max(1, (nowMs - startMs) / (1000 * 60));
+  const liveMeterEstimate = actualMpm * nowElapsedMinutes;
 
   const variancePct =
     expectedMeterAtCheck > 0
@@ -309,6 +314,7 @@ function computeLineMetrics(line) {
     elapsedHours: elapsedMinutes / 60,
     speedSetMpm,
     expectedMeterAtCheck,
+    liveMeterEstimate,
     actualMpm,
     actualIpm,
     variancePct,
@@ -326,20 +332,19 @@ function computeLineMetrics(line) {
 // ============================================================================
 // KOMPONEN GRAFIK SVG
 // ============================================================================
-function EtaComparisonChart({ rows }) {
+function EtaComparisonChart({ rows, nowTick }) {
   const activeRows = rows.filter(
     (r) => hasActiveMo(r) && r.metrics.etaActualMs && r.metrics.etaSetMs
   );
-  const now = Date.now();
 
   const chartData = activeRows.map((r) => ({
     id: r.id,
     moNumber: r.moNumber,
     actualHoursFromNow: Math.max(
       0,
-      (r.metrics.etaActualMs - now) / (1000 * 3600)
+      (r.metrics.etaActualMs - nowTick) / (1000 * 3600)
     ),
-    setHoursFromNow: Math.max(0, (r.metrics.etaSetMs - now) / (1000 * 3600)),
+    setHoursFromNow: Math.max(0, (r.metrics.etaSetMs - nowTick) / (1000 * 3600)),
   }));
 
   const maxHours = Math.max(
@@ -1031,6 +1036,7 @@ export default function CompositeCoreDashboard({
 
   const [lines, setLines] = useState(() => createSeedData());
   const [moHistory, setMoHistory] = useState([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState("CONNECTING");
@@ -1046,6 +1052,13 @@ export default function CompositeCoreDashboard({
     setToast({ message, type });
     window.clearTimeout(window.__prodToastTimer);
     window.__prodToastTimer = window.setTimeout(() => setToast(null), 4500);
+  }, []);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, LIVE_TICK_MS);
+    return () => window.clearInterval(intervalId);
   }, []);
 
   const loadLines = useCallback(
@@ -1068,6 +1081,7 @@ export default function CompositeCoreDashboard({
           dedupedHistory.push(item);
         }
         setMoHistory(dedupedHistory);
+        setNowTick(Date.now());
       } catch (err) {
         console.error("Gagal memuat data Supabase:", formatSupabaseError(err), err);
         if (!silent) {
@@ -1102,8 +1116,12 @@ export default function CompositeCoreDashboard({
   }, [loadLines]);
 
   const enrichedLines = useMemo(
-    () => lines.map((line) => ({ ...line, metrics: computeLineMetrics(line) })),
-    [lines]
+    () =>
+      lines.map((line) => ({
+        ...line,
+        metrics: computeLineMetrics(line, nowTick),
+      })),
+    [lines, nowTick]
   );
 
   const kpis = useMemo(() => {
@@ -1389,6 +1407,7 @@ export default function CompositeCoreDashboard({
       "Actual_Speed_in_min",
       "Variance_Pct",
       "Meter_Saat_Ini",
+      "Meter_Live_Est",
       "Target_Normal",
       "Extend_Aktif",
       "Extend_Meter",
@@ -1413,6 +1432,7 @@ export default function CompositeCoreDashboard({
         active && m.actualIpm !== null ? m.actualIpm.toFixed(2) : "-",
         active ? m.variancePct.toFixed(2) : "-",
         r.currentMeter,
+        active && m.liveMeterEstimate !== null ? Math.round(m.liveMeterEstimate) : "-",
         r.targetMeter,
         r.extendEnabled ? "YA" : "TIDAK",
         r.extendMeters,
@@ -1464,7 +1484,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line • Winder W1–W10 (sharing di L2 & L3)
+                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line • Winder W1–W10 (tick 60s aktif)
               </p>
             </div>
           </div>
@@ -1663,6 +1683,7 @@ export default function CompositeCoreDashboard({
                   <th className="py-3 px-3 font-semibold">Status & Winder</th>
                   <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
                   <th className="py-3 px-3 font-semibold">Meter / Target</th>
+                  <th className="py-3 px-3 font-semibold">Meter Live/Set</th>
                   <th className="py-3 px-3 font-semibold">Speed Set</th>
                   <th className="py-3 px-3 font-semibold">Speed Aktual</th>
                   <th className="py-3 px-3 font-semibold">Variansi</th>
@@ -1738,6 +1759,20 @@ export default function CompositeCoreDashboard({
                             style={{ width: `${active ? m.progressPct : 0}%` }}
                           />
                         </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {active && m.liveMeterEstimate !== null ? (
+                          <>
+                            <div className="font-semibold">
+                              {Math.round(m.liveMeterEstimate).toLocaleString("id-ID")} m
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Set: {Math.round(m.expectedMeterAtCheck).toLocaleString("id-ID")} m
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono">
                         {active && row.speedSetInch ? (
@@ -1866,7 +1901,7 @@ export default function CompositeCoreDashboard({
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <EtaComparisonChart rows={enrichedLines} />
+          <EtaComparisonChart rows={enrichedLines} nowTick={nowTick} />
           <MachineVarianceChart rows={enrichedLines} />
         </section>
 
@@ -1943,7 +1978,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, deduplikasi riwayat <code>mo_history</code>, dan validasi keunikan MO.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan interval tick 60 detik untuk estimasi <code>Meter Live/Set</code> dan ETA.
           </div>
         </footer>
       </main>
