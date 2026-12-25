@@ -18,9 +18,7 @@ import {
   Search,
   TrendingDown,
   TrendingUp,
-  Wrench,
   X,
-  Layers,
   Info,
   Lock,
   LogOut,
@@ -32,6 +30,7 @@ import {
 const INCH_TO_METER = 0.0254;
 const DEFAULT_TARGET_METERS = 7360;
 const SPEED_OPTIONS = [54, 42]; // inch / menit
+const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 
 function inchPerMinToMeterPerMin(inchPerMin) {
   return inchPerMin * INCH_TO_METER;
@@ -91,7 +90,7 @@ function mapDbRowToUiLine(row) {
 }
 
 function mapUiLineToDbPayload(updated) {
-  const payload = {
+  return {
     status: updated.status,
     set_speed_ipm: Number(updated.speedSetInch),
     started_at: updated.startTime,
@@ -102,16 +101,14 @@ function mapUiLineToDbPayload(updated) {
     extend_meters: updated.extendEnabled ? Number(updated.extendMeters || 0) : 0,
     extend_reason: updated.notes || null,
   };
-  return payload;
 }
 
 function createSeedData() {
   const now = Date.now();
   const hour = 3600 * 1000;
-  const machines = ["M1", "M2", "M3", "M4", "M5"];
   const rows = [];
 
-  machines.forEach((machine, mIdx) => {
+  MACHINES.forEach((machine, mIdx) => {
     for (let line = 1; line <= 3; line += 1) {
       const winderNum = mIdx * 2 + (line === 1 ? 1 : 2);
       const isSharedWinder = line === 2 || line === 3;
@@ -139,18 +136,22 @@ function createSeedData() {
 }
 
 // ============================================================================
-// PERHITUNGAN METRIK PRODUKSI PER LINE
+// PERHITUNGAN METRIK PRODUKSI PER LINE / UNIT GABUNGAN
 // ============================================================================
 function computeLineMetrics(line) {
   const startMs = new Date(line.startTime).getTime();
   const checkMs = new Date(line.checkTime).getTime();
   const elapsedMinutes = Math.max(1, (checkMs - startMs) / (1000 * 60));
+  const laneCount = Array.isArray(line.linkedCodes) && line.linkedCodes.length > 0
+    ? line.linkedCodes.length
+    : 1;
 
   const speedSetMpm = inchPerMinToMeterPerMin(line.speedSetInch);
-  const expectedMeterAtCheck = speedSetMpm * elapsedMinutes;
+  const expectedMeterAtCheck = speedSetMpm * elapsedMinutes * laneCount;
 
-  const actualMpm = line.currentMeter / elapsedMinutes;
-  const actualIpm = meterPerMinToInchPerMin(actualMpm);
+  const actualMpmTotal = line.currentMeter / elapsedMinutes;
+  const actualMpmPerLane = actualMpmTotal / laneCount;
+  const actualIpm = meterPerMinToInchPerMin(actualMpmPerLane);
 
   const variancePct =
     expectedMeterAtCheck > 0
@@ -166,13 +167,15 @@ function computeLineMetrics(line) {
       : 0;
 
   const remainingMinutesActual =
-    actualMpm > 0 ? remainingMeter / actualMpm : Infinity;
+    actualMpmTotal > 0 ? remainingMeter / actualMpmTotal : Infinity;
   const etaActualMs = Number.isFinite(remainingMinutesActual)
     ? checkMs + remainingMinutesActual * 60 * 1000
     : null;
 
   const remainingMinutesSet =
-    speedSetMpm > 0 ? remainingMeter / speedSetMpm : Infinity;
+    speedSetMpm * laneCount > 0
+      ? remainingMeter / (speedSetMpm * laneCount)
+      : Infinity;
   const etaSetMs = Number.isFinite(remainingMinutesSet)
     ? checkMs + remainingMinutesSet * 60 * 1000
     : null;
@@ -212,7 +215,7 @@ function computeLineMetrics(line) {
     elapsedHours: elapsedMinutes / 60,
     speedSetMpm,
     expectedMeterAtCheck,
-    actualMpm,
+    actualMpm: actualMpmPerLane,
     actualIpm,
     variancePct,
     finalTargetMeter,
@@ -236,7 +239,7 @@ function EtaComparisonChart({ rows }) {
   const now = Date.now();
 
   const chartData = activeRows.map((r) => ({
-    id: r.id,
+    id: r.displayId,
     actualHoursFromNow: Math.max(
       0,
       (r.metrics.etaActualMs - now) / (1000 * 3600)
@@ -281,7 +284,7 @@ function EtaComparisonChart({ rows }) {
           return (
             <div key={d.id} className="text-xs">
               <div className="flex items-center justify-between mb-1">
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 w-16">
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 w-20">
                   {d.id}
                 </span>
                 <span className="text-slate-500 dark:text-slate-400">
@@ -319,8 +322,7 @@ function EtaComparisonChart({ rows }) {
 }
 
 function MachineVarianceChart({ rows }) {
-  const machines = ["M1", "M2", "M3", "M4", "M5"];
-  const stats = machines.map((m) => {
+  const stats = MACHINES.map((m) => {
     const mRows = rows.filter((r) => r.machine === m && r.status === "RUNNING");
     const avgVar =
       mRows.length > 0
@@ -365,7 +367,7 @@ function MachineVarianceChart({ rows }) {
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
                   Mesin {s.machine}{" "}
                   <span className="text-slate-400 font-normal">
-                    ({s.count} line aktif)
+                    ({s.count} unit aktif)
                   </span>
                 </span>
                 <span className="font-mono text-slate-600 dark:text-slate-300">
@@ -419,9 +421,12 @@ function MachineVarianceChart({ rows }) {
 }
 
 // ============================================================================
-// KOMPONEN MODAL EDIT LINE
+// KOMPONEN MODAL EDIT LINE / UNIT GABUNGAN
 // ============================================================================
 function EditLineModal({ line, isSaving, onClose, onSave }) {
+  const isCombined = Array.isArray(line.linkedCodes) && line.linkedCodes.length > 1;
+  const divisor = isCombined ? line.linkedCodes.length : 1;
+
   const [form, setForm] = useState(() => ({
     status: line.status,
     speedSetInch: line.speedSetInch,
@@ -477,10 +482,13 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Update Data Produksi — {line.id}
+              Update Data Produksi — {line.displayId}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Mesin {line.machine} • Line {line.line} • Winder {line.winderId}
+              Mesin {line.machine} • Winder {line.winderId}
+              {isCombined
+                ? ` • Akan menyimpan ke ${line.linkedCodes.join(" & ")} (dibagi ${divisor})`
+                : ""}
             </p>
           </div>
           <button
@@ -565,7 +573,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Meter Saat Ini (m)
+                Meter Saat Ini (m){isCombined ? " — Total L2+L3" : ""}
               </label>
               <input
                 type="number"
@@ -582,7 +590,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Meter Target Normal (m)
+                Meter Target Normal (m){isCombined ? " — Total L2+L3" : ""}
               </label>
               <input
                 type="number"
@@ -734,41 +742,84 @@ export default function CompositeCoreDashboard({
     };
   }, [loadLines]);
 
-  const enrichedLines = useMemo(
-    () => lines.map((line) => ({ ...line, metrics: computeLineMetrics(line) })),
-    [lines]
-  );
+  // Satukan Line 2 & Line 3 per mesin menjadi 1 baris tampilan (L2/3)
+  const displayRows = useMemo(() => {
+    const rows = [];
 
-  const sharedWinderDiagnostics = useMemo(() => {
-    const machines = ["M1", "M2", "M3", "M4", "M5"];
-    return machines.map((m) => {
-      const l2 = enrichedLines.find((r) => r.machine === m && r.line === 2);
-      const l3 = enrichedLines.find((r) => r.machine === m && r.line === 3);
-      const diffMeters = Math.abs(
-        (l2?.currentMeter || 0) - (l3?.currentMeter || 0)
-      );
-      const maxMeter = Math.max(l2?.currentMeter || 1, l3?.currentMeter || 1);
-      const diffPct = (diffMeters / maxMeter) * 100;
-      const sameSpeed = l2?.speedSetInch === l3?.speedSetInch;
-      const isAlert = sameSpeed && (diffMeters >= 500 || diffPct >= 10);
+    for (const m of MACHINES) {
+      const l1 = lines.find((r) => r.machine === m && r.line === 1);
+      if (l1) {
+        const unit = {
+          ...l1,
+          displayId: l1.id,
+          linkedCodes: [l1.id],
+        };
+        rows.push({ ...unit, metrics: computeLineMetrics(unit) });
+      }
 
-      return {
-        machine: m,
-        winderId: l2?.winderId || "W-Shared",
-        l2,
-        l3,
-        diffMeters,
-        diffPct,
-        sameSpeed,
-        isAlert,
-      };
-    });
-  }, [enrichedLines]);
+      const l2 = lines.find((r) => r.machine === m && r.line === 2);
+      const l3 = lines.find((r) => r.machine === m && r.line === 3);
+      const members = [l2, l3].filter(Boolean);
+
+      if (members.length > 0) {
+        const primary = l2 || l3;
+        const count = members.length;
+        const combinedStatus = members.some((x) => x.status === "RUNNING")
+          ? "RUNNING"
+          : "STANDBY";
+        const avgSpeedSet =
+          members.reduce((acc, x) => acc + Number(x.speedSetInch || 54), 0) /
+          count;
+        const combinedMeter = members.reduce(
+          (acc, x) => acc + Number(x.currentMeter || 0),
+          0
+        );
+        const combinedTarget = members.reduce(
+          (acc, x) => acc + Number(x.targetMeter || DEFAULT_TARGET_METERS),
+          0
+        );
+        const extendEnabled = members.some((x) => Boolean(x.extendEnabled));
+        const combinedExtendMeters = members.reduce(
+          (acc, x) => acc + (x.extendEnabled ? Number(x.extendMeters || 0) : 0),
+          0
+        );
+        const latestCheck = members.reduce(
+          (acc, x) => (new Date(x.checkTime) > new Date(acc) ? x.checkTime : acc),
+          primary.checkTime
+        );
+        const notes =
+          l2?.notes && l3?.notes && l2.notes !== l3.notes
+            ? `L2: ${l2.notes} | L3: ${l3.notes}`
+            : l2?.notes || l3?.notes || "";
+
+        const unit = {
+          ...primary,
+          id: primary.id,
+          displayId: `${m}-L2/3`,
+          line: 2,
+          winderId: primary.winderId || `${m}-W23`,
+          isSharedWinder: true,
+          status: combinedStatus,
+          speedSetInch: avgSpeedSet,
+          checkTime: latestCheck,
+          currentMeter: combinedMeter,
+          targetMeter: combinedTarget,
+          extendEnabled,
+          extendMeters: combinedExtendMeters,
+          notes,
+          linkedCodes: members.map((x) => x.id),
+        };
+        rows.push({ ...unit, metrics: computeLineMetrics(unit) });
+      }
+    }
+
+    return rows;
+  }, [lines]);
 
   const kpis = useMemo(() => {
-    const activeLines = enrichedLines.filter((r) => r.status === "RUNNING");
-    const validEtas = activeLines
-      .map((r) => ({ id: r.id, eta: r.metrics.etaActualMs }))
+    const activeRows = displayRows.filter((r) => r.status === "RUNNING");
+    const validEtas = activeRows
+      .map((r) => ({ id: r.displayId, eta: r.metrics.etaActualMs }))
       .filter((x) => x.eta !== null);
 
     validEtas.sort((a, b) => a.eta - b.eta);
@@ -776,30 +827,27 @@ export default function CompositeCoreDashboard({
     const latest = validEtas[validEtas.length - 1] || null;
 
     const avgVariance =
-      activeLines.length > 0
-        ? activeLines.reduce((acc, r) => acc + r.metrics.variancePct, 0) /
-          activeLines.length
+      activeRows.length > 0
+        ? activeRows.reduce((acc, r) => acc + r.metrics.variancePct, 0) /
+          activeRows.length
         : 0;
 
-    const lineAnomalies = enrichedLines.filter(
+    const anomalyCount = displayRows.filter(
       (r) => r.metrics.diagnosticSeverity === "alert"
     ).length;
-    const sharedAlerts = sharedWinderDiagnostics.filter((d) => d.isAlert).length;
 
     return {
-      activeCount: activeLines.length,
-      totalCount: enrichedLines.length,
+      activeCount: activeRows.length,
+      totalCount: displayRows.length,
       earliest,
       latest,
       avgVariance,
-      anomalyCount: lineAnomalies + sharedAlerts,
-      lineAnomalies,
-      sharedAlerts,
+      anomalyCount,
     };
-  }, [enrichedLines, sharedWinderDiagnostics]);
+  }, [displayRows]);
 
-  const filteredLines = useMemo(() => {
-    return enrichedLines.filter((r) => {
+  const filteredRows = useMemo(() => {
+    return displayRows.filter((r) => {
       if (machineFilter !== "ALL" && r.machine !== machineFilter) return false;
       if (diagFilter === "ALERT" && r.metrics.diagnosticSeverity !== "alert")
         return false;
@@ -807,14 +855,15 @@ export default function CompositeCoreDashboard({
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const match =
-          r.id.toLowerCase().includes(q) ||
+          r.displayId.toLowerCase().includes(q) ||
+          r.linkedCodes.some((c) => c.toLowerCase().includes(q)) ||
           r.winderId.toLowerCase().includes(q) ||
           (r.notes || "").toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [enrichedLines, machineFilter, diagFilter, searchQuery]);
+  }, [displayRows, machineFilter, diagFilter, searchQuery]);
 
   const handleSaveLine = async (updated) => {
     if (!canEdit) {
@@ -822,16 +871,30 @@ export default function CompositeCoreDashboard({
       return;
     }
 
+    const targets =
+      Array.isArray(updated.linkedCodes) && updated.linkedCodes.length > 0
+        ? updated.linkedCodes
+        : [updated.id];
+    const divisor = targets.length;
+
     try {
       setSaving(true);
-      const savedRow = await updateProductionLine(
-        updated.id,
-        mapUiLineToDbPayload(updated)
+      const perLinePayload = mapUiLineToDbPayload({
+        ...updated,
+        currentMeter: Number(updated.currentMeter) / divisor,
+        targetMeter: Number(updated.targetMeter) / divisor,
+        extendMeters: updated.extendEnabled
+          ? Number(updated.extendMeters || 0) / divisor
+          : 0,
+      });
+
+      await Promise.all(
+        targets.map((code) => updateProductionLine(code, perLinePayload))
       );
-      const mapped = mapDbRowToUiLine(savedRow);
-      setLines((prev) => prev.map((l) => (l.id === mapped.id ? mapped : l)));
+
+      await loadLines({ silent: true });
       setEditingLine(null);
-      showToast(`Data ${mapped.id} tersimpan ke Supabase.`);
+      showToast(`Data ${updated.displayId} tersimpan ke Supabase.`);
     } catch (err) {
       console.error("Gagal simpan ke Supabase:", err);
       showToast(`Gagal simpan: ${err.message}`, "error");
@@ -875,16 +938,18 @@ export default function CompositeCoreDashboard({
     if (!canEdit) return;
     try {
       setSaving(true);
-      for (const l of lines) {
-        await updateProductionLine(l.id, {
-          target_meter: DEFAULT_TARGET_METERS,
-          is_extended: false,
-          extend_meters: 0,
-          extend_reason: "Reset target normal",
-        });
-      }
+      await Promise.all(
+        lines.map((l) =>
+          updateProductionLine(l.id, {
+            target_meter: DEFAULT_TARGET_METERS,
+            is_extended: false,
+            extend_meters: 0,
+            extend_reason: "Reset target normal",
+          })
+        )
+      );
       await loadLines({ silent: true });
-      showToast("Target 15 line di-reset ke 7360 m di Supabase.");
+      showToast("Target seluruh line di-reset ke 7360 m di Supabase.");
     } catch (err) {
       showToast(`Gagal reset: ${err.message}`, "error");
     } finally {
@@ -894,9 +959,9 @@ export default function CompositeCoreDashboard({
 
   const handleExportCsv = () => {
     const headers = [
-      "Line_ID",
+      "Unit_ID",
+      "Line_Terkait",
       "Mesin",
-      "Line",
       "Winder_ID",
       "Status",
       "Speed_Set_in_min",
@@ -913,12 +978,12 @@ export default function CompositeCoreDashboard({
       "Catatan",
     ];
 
-    const rowsCsv = enrichedLines.map((r) => {
+    const rowsCsv = displayRows.map((r) => {
       const m = r.metrics;
       return [
-        r.id,
+        r.displayId,
+        `"${r.linkedCodes.join(" + ")}"`,
         r.machine,
-        r.line,
         r.winderId,
         r.status,
         r.speedSetInch,
@@ -976,7 +1041,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 15 Line • 10 Winder (L1 mandiri, L2+L3 sharing)
+                {userEmail ? `${userEmail} • ` : ""}5 Mesin • 10 Unit Monitoring (L1 & L2/3 Gabungan)
               </p>
             </div>
           </div>
@@ -986,7 +1051,9 @@ export default function CompositeCoreDashboard({
               onClick={() => loadLines({ silent: false })}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
+              />
               Refresh
             </button>
             {canEdit && (
@@ -1044,14 +1111,14 @@ export default function CompositeCoreDashboard({
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
-              <span>Total Line Aktif</span>
+              <span>Total Unit Aktif</span>
               <Activity className="w-4 h-4 text-indigo-600" />
             </div>
             <div className="text-2xl font-bold">
-              {kpis.activeCount} / {kpis.totalCount} Line
+              {kpis.activeCount} / {kpis.totalCount} Unit
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              10 Winder terpasang (5 sharing L2+L3)
+              L1 mandiri & L2/3 digabung per mesin
             </p>
           </div>
 
@@ -1096,80 +1163,21 @@ export default function CompositeCoreDashboard({
               {kpis.anomalyCount} Peringatan
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              {kpis.lineAnomalies} line • {kpis.sharedAlerts} sharing L2+L3
+              Alert variansi ≥12% pada unit aktif
             </p>
           </div>
         </section>
 
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <div className="flex items-center gap-2 mb-4">
-            <Layers className="w-5 h-5 text-indigo-600" />
-            <div>
-              <h2 className="text-sm font-bold">
-                Diagnostik Winder Bersama (Line 2 & Line 3 per Mesin)
-              </h2>
-              <p className="text-xs text-slate-500">
-                Selisih meter signifikan (≥500 m atau ≥10%) pada speed set sama memicu alert.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
-            {sharedWinderDiagnostics.map((d) => (
-              <div
-                key={d.machine}
-                className={`rounded-xl p-3.5 border ${
-                  d.isAlert
-                    ? "bg-rose-50/80 dark:bg-rose-950/30 border-rose-300"
-                    : "bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-bold">
-                    {d.machine} • {d.winderId}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
-                      d.isAlert
-                        ? "bg-rose-600 text-white"
-                        : "bg-emerald-100 text-emerald-800"
-                    }`}
-                  >
-                    {d.isAlert ? "ALERT" : "OK"}
-                  </span>
-                </div>
-                <div className="text-xs space-y-0.5">
-                  <div>
-                    L2: <strong>{(d.l2?.currentMeter || 0).toLocaleString("id-ID")} m</strong> ({d.l2?.speedSetInch} in/m)
-                  </div>
-                  <div>
-                    L3: <strong>{(d.l3?.currentMeter || 0).toLocaleString("id-ID")} m</strong> ({d.l3?.speedSetInch} in/m)
-                  </div>
-                  <div className="pt-1 font-mono text-[11px]">
-                    Selisih: {d.diffMeters.toLocaleString("id-ID")} m ({d.diffPct.toFixed(1)}%)
-                  </div>
-                </div>
-                {d.isAlert && (
-                  <div className="mt-2 pt-2 border-t border-rose-200 text-[11px] font-semibold text-rose-700 flex items-center gap-1">
-                    <Wrench className="w-3.5 h-3.5 shrink-0" />
-                    <span>Cek Counter / Tension / Slip Line</span>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <EtaComparisonChart rows={enrichedLines} />
-          <MachineVarianceChart rows={enrichedLines} />
+          <EtaComparisonChart rows={displayRows} />
+          <MachineVarianceChart rows={displayRows} />
         </section>
 
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <div>
               <h2 className="text-base font-bold">
-                Monitoring Detail 5 Mesin × 3 Line (15 Line)
+                Monitoring Detail 5 Mesin (L1 & L2/3 Gabungan)
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
@@ -1185,13 +1193,13 @@ export default function CompositeCoreDashboard({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari M1-L1, W2, catatan..."
+                  placeholder="Cari M1-L1, L2/3, catatan..."
                   className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48"
                 />
               </div>
 
               <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                {["ALL", "M1", "M2", "M3", "M4", "M5"].map((m) => (
+                {["ALL", ...MACHINES].map((m) => (
                   <button
                     key={m}
                     onClick={() => setMachineFilter(m)}
@@ -1222,7 +1230,7 @@ export default function CompositeCoreDashboard({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                  <th className="py-3 px-3 font-semibold">Line</th>
+                  <th className="py-3 px-3 font-semibold">Unit</th>
                   <th className="py-3 px-3 font-semibold">Status & Winder</th>
                   <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
                   <th className="py-3 px-3 font-semibold">Meter / Target</th>
@@ -1235,15 +1243,15 @@ export default function CompositeCoreDashboard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredLines.map((row) => {
+                {filteredRows.map((row) => {
                   const m = row.metrics;
                   return (
                     <tr
-                      key={row.id}
+                      key={row.displayId}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                     >
                       <td className="py-3 px-3 font-mono font-bold whitespace-nowrap">
-                        {row.id}
+                        {row.displayId}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
@@ -1371,7 +1379,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Data 15 line dibaca langsung dari <code>production_lines</code> di Supabase dan diperbarui otomatis via Realtime. Audit log tersimpan di <code>production_logs</code>.
+            Data 15 line di <code>production_lines</code> digabung menjadi 10 unit monitoring di UI (L1 & L2/3), disinkronkan via Realtime, dan dicatat ke <code>production_logs</code>.
           </div>
         </footer>
       </main>
