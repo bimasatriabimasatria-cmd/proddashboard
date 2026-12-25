@@ -38,6 +38,12 @@ const SPEED_OPTIONS = [54, 42]; // inch / menit
 const STATUS_OPTIONS = ["RUNNING", "STANDBY", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 
+function formatSupabaseError(err) {
+  if (!err) return "Error tidak diketahui";
+  const parts = [err.message, err.details, err.hint, err.code].filter(Boolean);
+  return parts.length > 0 ? parts.join(" — ") : JSON.stringify(err);
+}
+
 function hasActiveMo(line) {
   return line.status === "RUNNING" && Boolean(String(line.moNumber || "").trim());
 }
@@ -1039,7 +1045,7 @@ export default function CompositeCoreDashboard({
   const showToast = useCallback((message, type = "ok") => {
     setToast({ message, type });
     window.clearTimeout(window.__prodToastTimer);
-    window.__prodToastTimer = window.setTimeout(() => setToast(null), 3500);
+    window.__prodToastTimer = window.setTimeout(() => setToast(null), 4500);
   }, []);
 
   const loadLines = useCallback(
@@ -1055,9 +1061,9 @@ export default function CompositeCoreDashboard({
         }
         setMoHistory(Array.isArray(historyRows) ? historyRows : []);
       } catch (err) {
-        console.error("Gagal memuat data Supabase:", err);
+        console.error("Gagal memuat data Supabase:", formatSupabaseError(err), err);
         if (!silent) {
-          showToast(`Gagal memuat data Supabase: ${err.message}`, "error");
+          showToast(`Gagal memuat data Supabase: ${formatSupabaseError(err)}`, "error");
         }
       } finally {
         if (!silent) setLoading(false);
@@ -1167,11 +1173,11 @@ export default function CompositeCoreDashboard({
       setEditingLine(null);
       showToast(`Data ${updated.id} tersimpan ke Supabase.`);
     } catch (err) {
-      console.error("Gagal simpan ke Supabase:", err);
+      console.error("Gagal simpan ke Supabase:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
           ? "Nomor MO sudah digunakan (ditolak database)."
-          : err.message;
+          : formatSupabaseError(err);
       showToast(`Gagal simpan: ${msg}`, "error");
     } finally {
       setSaving(false);
@@ -1202,8 +1208,7 @@ export default function CompositeCoreDashboard({
         notes: row.notes || "MO selesai",
       });
 
-      await updateProductionLine(row.id, {
-        status: "STANDBY",
+      const resetPayload = {
         mo_number: null,
         started_at: null,
         last_checked_at: null,
@@ -1211,15 +1216,30 @@ export default function CompositeCoreDashboard({
         current_meter: 0,
         is_extended: false,
         extend_meters: 0,
-        finished_at: nowIso,
         extend_reason: null,
-      });
+      };
+
+      try {
+        await updateProductionLine(row.id, {
+          ...resetPayload,
+          status: "STANDBY",
+        });
+      } catch (standbyErr) {
+        if (standbyErr?.code === "23514" || /status_check/i.test(standbyErr?.message || "")) {
+          await updateProductionLine(row.id, {
+            ...resetPayload,
+            status: "PAUSED",
+          });
+        } else {
+          throw standbyErr;
+        }
+      }
 
       await loadLines({ silent: true });
       showToast(`MO pada ${row.id} selesai & diarsipkan.`);
     } catch (err) {
-      console.error("Gagal selesaikan MO:", err);
-      showToast(`Gagal selesaikan MO: ${err.message}`, "error");
+      console.error("Gagal selesaikan MO:", formatSupabaseError(err), err);
+      showToast(`Gagal selesaikan MO: ${formatSupabaseError(err)}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1258,7 +1278,6 @@ export default function CompositeCoreDashboard({
         target_meter: Number(targetMeter),
         is_extended: false,
         extend_meters: 0,
-        finished_at: null,
         extend_reason: notes || `MO ${moNumber.trim()} dimulai`,
       });
 
@@ -1266,11 +1285,11 @@ export default function CompositeCoreDashboard({
       setShowNewMoModal(false);
       showToast(`MO ${moNumber} dimulai pada ${lineCode}.`);
     } catch (err) {
-      console.error("Gagal mulai MO baru:", err);
+      console.error("Gagal mulai MO baru:", formatSupabaseError(err), err);
       const msg =
         err?.code === "23505"
           ? "Nomor MO sudah digunakan (ditolak database)."
-          : err.message;
+          : formatSupabaseError(err);
       showToast(`Gagal mulai MO: ${msg}`, "error");
     } finally {
       setSaving(false);
@@ -1303,7 +1322,7 @@ export default function CompositeCoreDashboard({
       await loadLines({ silent: true });
       showToast("Simulasi anomali tersimpan ke Supabase.");
     } catch (err) {
-      showToast(`Gagal simulasi: ${err.message}`, "error");
+      showToast(`Gagal simulasi: ${formatSupabaseError(err)}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1326,7 +1345,7 @@ export default function CompositeCoreDashboard({
       await loadLines({ silent: true });
       showToast("Target 15 line di-reset ke 7360 m di Supabase.");
     } catch (err) {
-      showToast(`Gagal reset: ${err.message}`, "error");
+      showToast(`Gagal reset: ${formatSupabaseError(err)}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1487,12 +1506,12 @@ export default function CompositeCoreDashboard({
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 ${
+          className={`fixed bottom-5 right-5 z-50 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 max-w-md ${
             toast.type === "error" ? "bg-rose-700" : "bg-slate-900"
           }`}
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          {toast.message}
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast.message}</span>
         </div>
       )}
 
@@ -1557,7 +1576,6 @@ export default function CompositeCoreDashboard({
           </div>
         </section>
 
-        {/* TABEL MONITORING NAIK KE ATAS */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <div>
@@ -1566,7 +1584,7 @@ export default function CompositeCoreDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "MO unik per line (L2 & L3 bisa beda MO). Line STANDBY hanya bisa klik MO."
+                  ? "MO unik per line (L2 & L3 bisa beda MO). Line STANDBY hanya bisa klik + MO."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1803,7 +1821,7 @@ export default function CompositeCoreDashboard({
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              MO
+                              + MO
                             </button>
                           )
                         ) : (
@@ -1821,7 +1839,6 @@ export default function CompositeCoreDashboard({
           </div>
         </section>
 
-        {/* GRAFIK PINDAH KE BAWAH */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <EtaComparisonChart rows={enrichedLines} />
           <MachineVarianceChart rows={enrichedLines} />
@@ -1900,7 +1917,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, status <code>STANDBY</code> saat kosong, dan validasi keunikan MO.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, fallback <code>STANDBY/PAUSED</code> aman, dan validasi keunikan MO.
           </div>
         </footer>
       </main>
