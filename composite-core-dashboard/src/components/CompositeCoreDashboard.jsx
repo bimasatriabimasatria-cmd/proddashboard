@@ -1196,7 +1196,7 @@ export default function CompositeCoreDashboard({
     try {
       setSaving(true);
       await recordMoHistory({
-        mo_number: row.moNumber || `MO-${row.id}-${nowIso.slice(0, 10)}`,
+        mo_number: row.moNumber || `MO-${row.id}-${Date.now()}`,
         unit_label: row.id,
         linked_codes: [row.id],
         winder_id: row.winderId,
@@ -1239,7 +1239,11 @@ export default function CompositeCoreDashboard({
       showToast(`MO pada ${row.id} selesai & diarsipkan.`);
     } catch (err) {
       console.error("Gagal selesaikan MO:", formatSupabaseError(err), err);
-      showToast(`Gagal selesaikan MO: ${formatSupabaseError(err)}`, "error");
+      const msg =
+        err?.code === "23505"
+          ? `Nomor MO "${labelMo}" sudah ada di Riwayat MO Selesai.`
+          : formatSupabaseError(err);
+      showToast(`Gagal selesaikan MO: ${msg}`, "error");
     } finally {
       setSaving(false);
     }
@@ -1917,7 +1921,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, fallback <code>STANDBY/PAUSED</code> aman, dan validasi keunikan MO.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, fallback <code>STANDBY/PAUSED</code> aman, dan penanganan konflik <code>23505</code> pada <code>mo_history</code>.
           </div>
         </footer>
       </main>
