@@ -57,3 +57,25 @@ export function subscribeProductionLines(onChange) {
 
   return channel;
 }
+
+export async function fetchMoHistory(limit = 30) {
+  const { data, error } = await supabase
+    .from("mo_history")
+    .select("*")
+    .order("finished_at", { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function recordMoHistory(entry) {
+  const { data, error } = await supabase
+    .from("mo_history")
+    .insert([entry])
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data;
+}

@@ -3,6 +3,8 @@ import {
   fetchProductionLines,
   updateProductionLine,
   subscribeProductionLines,
+  fetchMoHistory,
+  recordMoHistory,
 } from "../lib/productionApi";
 import {
   Activity,
@@ -22,6 +24,9 @@ import {
   Info,
   Lock,
   LogOut,
+  Plus,
+  CheckSquare,
+  History,
 } from "lucide-react";
 
 // ============================================================================
@@ -76,6 +81,7 @@ function mapDbRowToUiLine(row) {
     line: lineNo,
     winderId: row.winder_id || (lineNo === 1 ? `${machine}-W1` : `${machine}-W23`),
     isSharedWinder,
+    moNumber: row.mo_number || "",
     status: row.status || "RUNNING",
     speedSetInch: Number(row.set_speed_ipm ?? 54),
     startTime: row.started_at || new Date().toISOString(),
@@ -91,6 +97,7 @@ function mapDbRowToUiLine(row) {
 
 function mapUiLineToDbPayload(updated) {
   return {
+    mo_number: updated.moNumber || null,
     status: updated.status,
     set_speed_ipm: Number(updated.speedSetInch),
     started_at: updated.startTime,
@@ -118,6 +125,7 @@ function createSeedData() {
         line,
         winderId: isSharedWinder ? `W${winderNum} (L2+L3)` : `W${winderNum} (L1)`,
         isSharedWinder,
+        moNumber: "",
         status: "RUNNING",
         speedSetInch: mIdx % 2 === 0 ? 54 : 42,
         startTime: new Date(now - 60 * hour).toISOString(),
@@ -142,9 +150,10 @@ function computeLineMetrics(line) {
   const startMs = new Date(line.startTime).getTime();
   const checkMs = new Date(line.checkTime).getTime();
   const elapsedMinutes = Math.max(1, (checkMs - startMs) / (1000 * 60));
-  const laneCount = Array.isArray(line.linkedCodes) && line.linkedCodes.length > 0
-    ? line.linkedCodes.length
-    : 1;
+  const laneCount =
+    Array.isArray(line.linkedCodes) && line.linkedCodes.length > 0
+      ? line.linkedCodes.length
+      : 1;
 
   const speedSetMpm = inchPerMinToMeterPerMin(line.speedSetInch);
   const expectedMeterAtCheck = speedSetMpm * elapsedMinutes * laneCount;
@@ -424,10 +433,12 @@ function MachineVarianceChart({ rows }) {
 // KOMPONEN MODAL EDIT LINE / UNIT GABUNGAN
 // ============================================================================
 function EditLineModal({ line, isSaving, onClose, onSave }) {
-  const isCombined = Array.isArray(line.linkedCodes) && line.linkedCodes.length > 1;
+  const isCombined =
+    Array.isArray(line.linkedCodes) && line.linkedCodes.length > 1;
   const divisor = isCombined ? line.linkedCodes.length : 1;
 
   const [form, setForm] = useState(() => ({
+    moNumber: line.moNumber || "",
     status: line.status,
     speedSetInch: line.speedSetInch,
     startTimeLocal: toDatetimeLocalValue(line.startTime),
@@ -464,6 +475,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
     onSave({
       ...line,
+      moNumber: form.moNumber.trim(),
       status: form.status,
       speedSetInch: Number(form.speedSetInch),
       startTime: new Date(startMs).toISOString(),
@@ -487,7 +499,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Mesin {line.machine} • Winder {line.winderId}
               {isCombined
-                ? ` • Akan menyimpan ke ${line.linkedCodes.join(" & ")} (dibagi ${divisor})`
+                ? ` • Menyimpan ke ${line.linkedCodes.join(" & ")} (dibagi ${divisor})`
                 : ""}
             </p>
           </div>
@@ -508,6 +520,19 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Nomor MO Aktif
+              </label>
+              <input
+                type="text"
+                value={form.moNumber}
+                onChange={(e) => setForm({ ...form, moNumber: e.target.value })}
+                placeholder="Contoh: MO-2026-014"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Status Line
@@ -588,7 +613,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Meter Target Normal (m){isCombined ? " — Total L2+L3" : ""}
               </label>
@@ -676,6 +701,196 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 }
 
 // ============================================================================
+// KOMPONEN MODAL INPUT MO BARU
+// ============================================================================
+function NewMoModal({ units, initialUnit, isSaving, onClose, onSubmit }) {
+  const [form, setForm] = useState(() => ({
+    displayId: initialUnit || units[0]?.displayId || "M1-L1",
+    moNumber: "",
+    targetMeter: DEFAULT_TARGET_METERS,
+    speedSetInch: 54,
+    startTimeLocal: toDatetimeLocalValue(new Date().toISOString()),
+    notes: "",
+  }));
+  const [error, setError] = useState("");
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!form.moNumber.trim()) {
+      setError("Nomor MO wajib diisi.");
+      return;
+    }
+    const target = Number(form.targetMeter);
+    if (!Number.isFinite(target) || target <= 0) {
+      setError("Target meter harus lebih besar dari 0.");
+      return;
+    }
+    const startMs = new Date(form.startTimeLocal).getTime();
+    if (Number.isNaN(startMs)) {
+      setError("Waktu start tidak valid.");
+      return;
+    }
+
+    onSubmit({
+      displayId: form.displayId,
+      moNumber: form.moNumber.trim(),
+      targetMeter: target,
+      speedSetInch: Number(form.speedSetInch),
+      startTime: new Date(startMs).toISOString(),
+      notes: form.notes.trim(),
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Input MO Baru
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Mulai produksi baru (meter awal 0, status RUNNING)
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Tutup modal MO baru"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+              {error}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Unit</label>
+              <select
+                value={form.displayId}
+                onChange={(e) =>
+                  setForm({ ...form, displayId: e.target.value })
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+              >
+                {units.map((u) => (
+                  <option key={u.displayId} value={u.displayId}>
+                    {u.displayId} ({u.status}
+                    {u.moNumber ? ` • ${u.moNumber}` : ""})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Nomor MO
+              </label>
+              <input
+                type="text"
+                value={form.moNumber}
+                onChange={(e) => setForm({ ...form, moNumber: e.target.value })}
+                placeholder="Contoh: MO-2026-015"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Target Meter (m)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={form.targetMeter}
+                onChange={(e) =>
+                  setForm({ ...form, targetMeter: e.target.value })
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Speed Set (in/min)
+              </label>
+              <select
+                value={form.speedSetInch}
+                onChange={(e) =>
+                  setForm({ ...form, speedSetInch: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+              >
+                {SPEED_OPTIONS.map((sp) => (
+                  <option key={sp} value={sp}>
+                    {sp} inch/menit
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">
+                Waktu Start
+              </label>
+              <input
+                type="datetime-local"
+                value={form.startTimeLocal}
+                onChange={(e) =>
+                  setForm({ ...form, startTimeLocal: e.target.value })
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold mb-1">
+                Catatan
+              </label>
+              <input
+                type="text"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="Opsional: spesifikasi kabel / shift"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-sm"
+            >
+              {isSaving ? "Memulai..." : "Mulai MO Baru"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
 // KOMPONEN UTAMA DASHBOARD
 // ============================================================================
 export default function CompositeCoreDashboard({
@@ -686,6 +901,7 @@ export default function CompositeCoreDashboard({
   const canEdit = userRole === "operator";
 
   const [lines, setLines] = useState(() => createSeedData());
+  const [moHistory, setMoHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState("CONNECTING");
@@ -693,6 +909,8 @@ export default function CompositeCoreDashboard({
   const [diagFilter, setDiagFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [editingLine, setEditingLine] = useState(null);
+  const [showNewMoModal, setShowNewMoModal] = useState(false);
+  const [newMoUnit, setNewMoUnit] = useState("M1-L1");
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = "ok") => {
@@ -705,12 +923,16 @@ export default function CompositeCoreDashboard({
     async ({ silent = false } = {}) => {
       try {
         if (!silent) setLoading(true);
-        const rows = await fetchProductionLines();
+        const [rows, historyRows] = await Promise.all([
+          fetchProductionLines(),
+          fetchMoHistory(25).catch(() => []),
+        ]);
         if (Array.isArray(rows) && rows.length > 0) {
           setLines(rows.map(mapDbRowToUiLine));
         }
+        setMoHistory(Array.isArray(historyRows) ? historyRows : []);
       } catch (err) {
-        console.error("Gagal memuat production_lines:", err);
+        console.error("Gagal memuat data Supabase:", err);
         if (!silent) {
           showToast(`Gagal memuat data Supabase: ${err.message}`, "error");
         }
@@ -742,7 +964,6 @@ export default function CompositeCoreDashboard({
     };
   }, [loadLines]);
 
-  // Satukan Line 2 & Line 3 per mesin menjadi 1 baris tampilan (L2/3)
   const displayRows = useMemo(() => {
     const rows = [];
 
@@ -784,9 +1005,11 @@ export default function CompositeCoreDashboard({
           0
         );
         const latestCheck = members.reduce(
-          (acc, x) => (new Date(x.checkTime) > new Date(acc) ? x.checkTime : acc),
+          (acc, x) =>
+            new Date(x.checkTime) > new Date(acc) ? x.checkTime : acc,
           primary.checkTime
         );
+        const moNumber = l2?.moNumber || l3?.moNumber || "";
         const notes =
           l2?.notes && l3?.notes && l2.notes !== l3.notes
             ? `L2: ${l2.notes} | L3: ${l3.notes}`
@@ -799,6 +1022,7 @@ export default function CompositeCoreDashboard({
           line: 2,
           winderId: primary.winderId || `${m}-W23`,
           isSharedWinder: true,
+          moNumber,
           status: combinedStatus,
           speedSetInch: avgSpeedSet,
           checkTime: latestCheck,
@@ -856,6 +1080,7 @@ export default function CompositeCoreDashboard({
         const q = searchQuery.toLowerCase();
         const match =
           r.displayId.toLowerCase().includes(q) ||
+          (r.moNumber || "").toLowerCase().includes(q) ||
           r.linkedCodes.some((c) => c.toLowerCase().includes(q)) ||
           r.winderId.toLowerCase().includes(q) ||
           (r.notes || "").toLowerCase().includes(q);
@@ -898,6 +1123,97 @@ export default function CompositeCoreDashboard({
     } catch (err) {
       console.error("Gagal simpan ke Supabase:", err);
       showToast(`Gagal simpan: ${err.message}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCompleteMo = async (row) => {
+    if (!canEdit) return;
+    const labelMo = row.moNumber || "(tanpa nomor MO)";
+    const ok = window.confirm(
+      `Tandai MO ${labelMo} pada ${row.displayId} sebagai SELESAI?\nData akan diarsipkan ke riwayat MO, meter di-reset ke 0, dan status menjadi STANDBY.`
+    );
+    if (!ok) return;
+
+    const nowIso = new Date().toISOString();
+    try {
+      setSaving(true);
+      await recordMoHistory({
+        mo_number: row.moNumber || `MO-${row.displayId}-${nowIso.slice(0, 10)}`,
+        unit_label: row.displayId,
+        linked_codes: row.linkedCodes,
+        winder_id: row.winderId,
+        set_speed_ipm: Number(row.speedSetInch),
+        total_meter: Number(row.currentMeter),
+        target_meter: Number(row.metrics.finalTargetMeter),
+        started_at: row.startTime,
+        finished_at: nowIso,
+        notes: row.notes || "MO selesai",
+      });
+
+      await Promise.all(
+        row.linkedCodes.map((code) =>
+          updateProductionLine(code, {
+            status: "STANDBY",
+            mo_number: null,
+            current_meter: 0,
+            is_extended: false,
+            extend_meters: 0,
+            finished_at: nowIso,
+            last_checked_at: nowIso,
+            extend_reason: "Menunggu MO baru",
+          })
+        )
+      );
+
+      await loadLines({ silent: true });
+      showToast(`MO pada ${row.displayId} selesai & diarsipkan.`);
+    } catch (err) {
+      console.error("Gagal selesaikan MO:", err);
+      showToast(`Gagal selesaikan MO: ${err.message}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStartNewMo = async ({
+    displayId,
+    moNumber,
+    targetMeter,
+    speedSetInch,
+    startTime,
+    notes,
+  }) => {
+    const targetRow = displayRows.find((r) => r.displayId === displayId);
+    if (!targetRow || !canEdit) return;
+
+    const divisor = targetRow.linkedCodes.length;
+    try {
+      setSaving(true);
+      await Promise.all(
+        targetRow.linkedCodes.map((code) =>
+          updateProductionLine(code, {
+            status: "RUNNING",
+            mo_number: moNumber,
+            set_speed_ipm: Number(speedSetInch),
+            started_at: startTime,
+            last_checked_at: startTime,
+            current_meter: 0,
+            target_meter: Number(targetMeter) / divisor,
+            is_extended: false,
+            extend_meters: 0,
+            finished_at: null,
+            extend_reason: notes || `MO ${moNumber} dimulai`,
+          })
+        )
+      );
+      await loadLines({ silent: true });
+      setShowNewMoModal(false);
+      showToast(`MO ${moNumber} dimulai pada ${displayId}.`);
+    } catch (err) {
+      console.error("Gagal mulai MO baru:", err);
+      showToast(`Gagal mulai MO: ${err.message}`, "error");
     } finally {
       setSaving(false);
     }
@@ -960,6 +1276,7 @@ export default function CompositeCoreDashboard({
   const handleExportCsv = () => {
     const headers = [
       "Unit_ID",
+      "MO_Aktif",
       "Line_Terkait",
       "Mesin",
       "Winder_ID",
@@ -982,6 +1299,7 @@ export default function CompositeCoreDashboard({
       const m = r.metrics;
       return [
         r.displayId,
+        `"${(r.moNumber || "").replace(/"/g, '""')}"`,
         `"${r.linkedCodes.join(" + ")}"`,
         r.machine,
         r.winderId,
@@ -1058,6 +1376,17 @@ export default function CompositeCoreDashboard({
             </button>
             {canEdit && (
               <>
+                <button
+                  onClick={() => {
+                    setNewMoUnit(displayRows[0]?.displayId || "M1-L1");
+                    setShowNewMoModal(true);
+                  }}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  MO Baru
+                </button>
                 <button
                   onClick={handleSimulateDrift}
                   disabled={saving}
@@ -1181,7 +1510,7 @@ export default function CompositeCoreDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 {canEdit
-                  ? "Klik Edit untuk memperbarui meter, speed, atau extend target ke Supabase."
+                  ? "Klik Edit untuk update, Selesai untuk arsip MO, atau + MO untuk mulai MO baru."
                   : "Mode Viewer (Bos): tampilan baca saja secara real-time."}
               </p>
             </div>
@@ -1193,7 +1522,7 @@ export default function CompositeCoreDashboard({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari M1-L1, L2/3, catatan..."
+                  placeholder="Cari MO, M1-L1, L2/3..."
                   className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48"
                 />
               </div>
@@ -1230,7 +1559,7 @@ export default function CompositeCoreDashboard({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                  <th className="py-3 px-3 font-semibold">Unit</th>
+                  <th className="py-3 px-3 font-semibold">Unit & MO</th>
                   <th className="py-3 px-3 font-semibold">Status & Winder</th>
                   <th className="py-3 px-3 font-semibold">Waktu Start / Cek</th>
                   <th className="py-3 px-3 font-semibold">Meter / Target</th>
@@ -1250,8 +1579,11 @@ export default function CompositeCoreDashboard({
                       key={row.displayId}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                     >
-                      <td className="py-3 px-3 font-mono font-bold whitespace-nowrap">
-                        {row.displayId}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="font-mono font-bold">{row.displayId}</div>
+                        <div className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                          {row.moNumber || "Belum ada MO"}
+                        </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
@@ -1348,16 +1680,40 @@ export default function CompositeCoreDashboard({
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                      <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
                         {canEdit ? (
-                          <button
-                            onClick={() => setEditingLine(row)}
-                            disabled={saving}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-xs font-semibold transition"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            Edit
-                          </button>
+                          <>
+                            <button
+                              onClick={() => setEditingLine(row)}
+                              disabled={saving}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-xs font-semibold transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Edit
+                            </button>
+                            {row.status === "RUNNING" ? (
+                              <button
+                                onClick={() => handleCompleteMo(row)}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 text-xs font-semibold transition"
+                              >
+                                <CheckSquare className="w-3.5 h-3.5" />
+                                Selesai
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  setNewMoUnit(row.displayId);
+                                  setShowNewMoModal(true);
+                                }}
+                                disabled={saving}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 text-xs font-semibold transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                MO
+                              </button>
+                            )}
+                          </>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 text-xs font-medium">
                             <Lock className="w-3.5 h-3.5" />
@@ -1373,13 +1729,74 @@ export default function CompositeCoreDashboard({
           </div>
         </section>
 
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+            <History className="w-5 h-5 text-indigo-600" />
+            <div>
+              <h2 className="text-base font-bold">Riwayat MO Selesai</h2>
+              <p className="text-xs text-slate-500">
+                Arsip otomatis dari tabel <code>mo_history</code> saat operator menandai MO selesai.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <th className="py-2.5 px-3 font-semibold">No. MO</th>
+                  <th className="py-2.5 px-3 font-semibold">Unit</th>
+                  <th className="py-2.5 px-3 font-semibold">Meter / Target</th>
+                  <th className="py-2.5 px-3 font-semibold">Speed Set</th>
+                  <th className="py-2.5 px-3 font-semibold">Selesai</th>
+                  <th className="py-2.5 px-3 font-semibold">Catatan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {moHistory.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="py-6 px-4 text-center text-slate-400"
+                    >
+                      Belum ada riwayat MO selesai.
+                    </td>
+                  </tr>
+                ) : (
+                  moHistory.map((h) => (
+                    <tr key={h.id}>
+                      <td className="py-2.5 px-3 font-mono font-semibold">
+                        {h.mo_number}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">{h.unit_label}</td>
+                      <td className="py-2.5 px-3">
+                        {Number(h.total_meter || 0).toLocaleString("id-ID")} /{" "}
+                        {Number(h.target_meter || 0).toLocaleString("id-ID")} m
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">
+                        {h.set_speed_ipm ?? "-"} in/m
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {formatDateTimeId(h.finished_at)}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500">
+                        {h.notes || "-"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <footer className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 text-xs text-slate-500 flex items-start gap-2.5">
           <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
           <div>
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Data 15 line di <code>production_lines</code> digabung menjadi 10 unit monitoring di UI (L1 & L2/3), disinkronkan via Realtime, dan dicatat ke <code>production_logs</code>.
+            Data 15 line di <code>production_lines</code> digabung menjadi 10 unit monitoring di UI (L1 & L2/3), disinkronkan via Realtime, dan riwayat MO selesai disimpan ke <code>mo_history</code>.
           </div>
         </footer>
       </main>
@@ -1390,6 +1807,16 @@ export default function CompositeCoreDashboard({
           isSaving={saving}
           onClose={() => setEditingLine(null)}
           onSave={handleSaveLine}
+        />
+      )}
+
+      {showNewMoModal && canEdit && (
+        <NewMoModal
+          units={displayRows}
+          initialUnit={newMoUnit}
+          isSaving={saving}
+          onClose={() => setShowNewMoModal(false)}
+          onSubmit={handleStartNewMo}
         />
       )}
     </div>
