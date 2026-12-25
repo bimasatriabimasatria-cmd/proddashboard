@@ -35,6 +35,7 @@ import {
 const INCH_TO_METER = 0.0254;
 const DEFAULT_TARGET_METERS = 7360;
 const SPEED_OPTIONS = [54, 42]; // inch / menit
+const STATUS_OPTIONS = ["RUNNING", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 
 function inchPerMinToMeterPerMin(inchPerMin) {
@@ -74,6 +75,8 @@ function mapDbRowToUiLine(row) {
   const rawMachine = String(row.machine_no ?? "");
   const machine = rawMachine.startsWith("M") ? rawMachine : `M${rawMachine}`;
   const isSharedWinder = lineNo === 2 || lineNo === 3;
+  const rawStatus = String(row.status || "RUNNING").toUpperCase();
+  const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
 
   return {
     id: row.line_code,
@@ -82,7 +85,7 @@ function mapDbRowToUiLine(row) {
     winderId: row.winder_id || (lineNo === 1 ? `${machine}-W1` : `${machine}-W23`),
     isSharedWinder,
     moNumber: row.mo_number || "",
-    status: row.status || "RUNNING",
+    status,
     speedSetInch: Number(row.set_speed_ipm ?? 54),
     startTime: row.started_at || new Date().toISOString(),
     checkTime: row.last_checked_at || new Date().toISOString(),
@@ -96,9 +99,12 @@ function mapDbRowToUiLine(row) {
 }
 
 function mapUiLineToDbPayload(updated) {
+  const rawStatus = String(updated.status || "RUNNING").toUpperCase();
+  const status = STATUS_OPTIONS.includes(rawStatus) ? rawStatus : "RUNNING";
+
   return {
     mo_number: updated.moNumber || null,
-    status: updated.status,
+    status,
     set_speed_ipm: Number(updated.speedSetInch),
     started_at: updated.startTime,
     last_checked_at: updated.checkTime,
@@ -194,9 +200,14 @@ function computeLineMetrics(line) {
   let diagnosticSeverity = "ok";
 
   const absVar = Math.abs(variancePct);
-  if (line.status === "STANDBY") {
-    diagnosticType = "STANDBY";
-    diagnosticLabel = "Standby";
+  if (line.status !== "RUNNING") {
+    diagnosticType = line.status;
+    diagnosticLabel =
+      line.status === "COMPLETED"
+        ? "Selesai (Menunggu MO)"
+        : line.status === "MAINTENANCE"
+        ? "Maintenance"
+        : "Paused / Standby";
     diagnosticSeverity = "neutral";
   } else if (absVar >= 12) {
     if (variancePct > 0) {
@@ -243,7 +254,7 @@ function computeLineMetrics(line) {
 // ============================================================================
 function EtaComparisonChart({ rows }) {
   const activeRows = rows.filter(
-    (r) => r.metrics.etaActualMs && r.metrics.etaSetMs
+    (r) => r.status === "RUNNING" && r.metrics.etaActualMs && r.metrics.etaSetMs
   );
   const now = Date.now();
 
@@ -439,7 +450,7 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
 
   const [form, setForm] = useState(() => ({
     moNumber: line.moNumber || "",
-    status: line.status,
+    status: STATUS_OPTIONS.includes(line.status) ? line.status : "RUNNING",
     speedSetInch: line.speedSetInch,
     startTimeLocal: toDatetimeLocalValue(line.startTime),
     checkTimeLocal: toDatetimeLocalValue(new Date().toISOString()),
@@ -543,7 +554,9 @@ function EditLineModal({ line, isSaving, onClose, onSave }) {
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
               >
                 <option value="RUNNING">RUNNING (24 Jam Non-Stop)</option>
-                <option value="STANDBY">STANDBY</option>
+                <option value="PAUSED">PAUSED / STANDBY</option>
+                <option value="MAINTENANCE">MAINTENANCE</option>
+                <option value="COMPLETED">COMPLETED</option>
               </select>
             </div>
 
@@ -987,7 +1000,7 @@ export default function CompositeCoreDashboard({
         const count = members.length;
         const combinedStatus = members.some((x) => x.status === "RUNNING")
           ? "RUNNING"
-          : "STANDBY";
+          : primary.status;
         const avgSpeedSet =
           members.reduce((acc, x) => acc + Number(x.speedSetInch || 54), 0) /
           count;
@@ -1132,7 +1145,7 @@ export default function CompositeCoreDashboard({
     if (!canEdit) return;
     const labelMo = row.moNumber || "(tanpa nomor MO)";
     const ok = window.confirm(
-      `Tandai MO ${labelMo} pada ${row.displayId} sebagai SELESAI?\nData akan diarsipkan ke riwayat MO, meter di-reset ke 0, dan status menjadi STANDBY.`
+      `Tandai MO ${labelMo} pada ${row.displayId} sebagai SELESAI?\nData akan diarsipkan ke riwayat MO, meter di-reset ke 0, dan status menjadi PAUSED (menunggu MO baru).`
     );
     if (!ok) return;
 
@@ -1155,14 +1168,14 @@ export default function CompositeCoreDashboard({
       await Promise.all(
         row.linkedCodes.map((code) =>
           updateProductionLine(code, {
-            status: "STANDBY",
+            status: "PAUSED",
             mo_number: null,
             current_meter: 0,
             is_extended: false,
             extend_meters: 0,
             finished_at: nowIso,
             last_checked_at: nowIso,
-            extend_reason: "Menunggu MO baru",
+            extend_reason: "MO selesai - menunggu MO baru",
           })
         )
       );
