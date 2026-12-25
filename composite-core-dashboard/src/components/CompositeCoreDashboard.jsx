@@ -172,8 +172,8 @@ function mapUiLineToDbPayload(updated) {
     winder_id: normalizeWinderId(updated.winderId, machineNum, updated.line),
     status,
     set_speed_ipm: updated.speedSetInch ? Number(updated.speedSetInch) : 54,
-    started_at: updated.startTime || null,
-    last_checked_at: updated.checkTime || null,
+    started_at: updated.startTime || new Date().toISOString(),
+    last_checked_at: updated.checkTime || new Date().toISOString(),
     current_meter: Number(updated.currentMeter ?? 0),
     target_meter: Number(updated.targetMeter ?? DEFAULT_TARGET_METERS),
     is_extended: Boolean(updated.extendEnabled),
@@ -1203,15 +1203,15 @@ export default function CompositeCoreDashboard({
         set_speed_ipm: row.speedSetInch ? Number(row.speedSetInch) : null,
         total_meter: Number(row.currentMeter || 0),
         target_meter: Number(row.metrics.finalTargetMeter || DEFAULT_TARGET_METERS),
-        started_at: row.startTime || null,
+        started_at: row.startTime || nowIso,
         finished_at: nowIso,
         notes: row.notes || "MO selesai",
       });
 
       const resetPayload = {
         mo_number: null,
-        started_at: null,
-        last_checked_at: null,
+        started_at: nowIso,
+        last_checked_at: nowIso,
         set_speed_ipm: 54,
         current_meter: 0,
         is_extended: false,
@@ -1921,7 +1921,7 @@ export default function CompositeCoreDashboard({
             <strong className="text-slate-700 dark:text-slate-200">
               Catatan Sinkronisasi:
             </strong>{" "}
-            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, fallback <code>STANDBY/PAUSED</code> aman, dan penanganan konflik <code>23505</code> pada <code>mo_history</code>.
+            Semua 15 line dikelola terpisah di <code>production_lines</code> dengan penamaan winder <code>W1</code>–<code>W10</code>, <code>started_at</code> aman terhadap constraint <code>NOT NULL</code>, dan validasi keunikan MO.
           </div>
         </footer>
       </main>
