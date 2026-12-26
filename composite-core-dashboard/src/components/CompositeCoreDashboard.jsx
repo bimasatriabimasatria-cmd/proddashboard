@@ -112,10 +112,16 @@ function toDatetimeLocalValue(dateInput) {
   if (!dateInput) return "";
   const d = new Date(dateInput);
   if (Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
+  const parts = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
+  return parts.replace(" ", "T");
 }
 
 function formatDateTimeId(dateInput) {
@@ -829,6 +835,146 @@ function MachineScorecardGrid({
 }
 
 // ============================================================================
+// KOMPONEN MODAL KONFIRMASI SELESAI MO
+// ============================================================================
+function CompleteMoModal({ line, isSaving, onClose, onConfirm }) {
+  const [form, setForm] = useState(() => ({
+    totalMeter: line.currentMeter ?? 0,
+    finishedAtLocal: toDatetimeLocalValue(new Date().toISOString()),
+    notes: line.notes || "MO selesai",
+  }));
+  const [error, setError] = useState("");
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const meter = Number(form.totalMeter);
+    if (!Number.isFinite(meter) || meter < 0) {
+      setError("Meter akhir tidak boleh negatif.");
+      return;
+    }
+    const finMs = new Date(form.finishedAtLocal).getTime();
+    if (Number.isNaN(finMs)) {
+      setError("Waktu selesai tidak valid.");
+      return;
+    }
+    if (line.startTime) {
+      const startMs = new Date(line.startTime).getTime();
+      if (!Number.isNaN(startMs) && finMs < startMs) {
+        setError("Waktu selesai tidak boleh lebih awal dari waktu start.");
+        return;
+      }
+    }
+
+    onConfirm({
+      line,
+      totalMeter: meter,
+      finishedAt: new Date(finMs).toISOString(),
+      notes: form.notes.trim() || "MO selesai",
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+          <div>
+            <h2 className="text-base font-bold font-mono">
+              KONFIRMASI SELESAI MO
+            </h2>
+            <p className="text-xs text-slate-400 font-mono">
+              {line.id} • {line.winderId} • {line.moNumber || "(tanpa MO)"}
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-400 hover:bg-slate-800"
+            aria-label="Tutup modal konfirmasi selesai"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1">
+              Meter Akhir (m)
+            </label>
+            <input
+              type="number"
+              step="1"
+              min="0"
+              value={form.totalMeter}
+              onChange={(e) => {
+                setError("");
+                setForm({ ...form, totalMeter: e.target.value });
+              }}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono"
+              required
+            />
+            <p className="text-[11px] text-slate-500 mt-1 font-mono">
+              Target: {Number(line.metrics?.finalTargetMeter || line.targetMeter || DEFAULT_TARGET_METERS).toLocaleString("id-ID")} m
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1">
+              Waktu Selesai (WIB)
+            </label>
+            <input
+              type="datetime-local"
+              value={form.finishedAtLocal}
+              onChange={(e) => {
+                setError("");
+                setForm({ ...form, finishedAtLocal: e.target.value });
+              }}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1">
+              Keterangan / Catatan Arsip
+            </label>
+            <textarea
+              rows={3}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="Contoh: Selesai sesuai target, sisa bobbin normal..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950"
+            >
+              {isSaving ? "Mengarsipkan..." : "Arsipkan & Selesai"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
 // KOMPONEN MODAL EDIT LINE
 // ============================================================================
 function EditLineModal({ line, lines, moHistory, isSaving, onClose, onSave }) {
@@ -1337,6 +1483,7 @@ export default function CompositeCoreDashboard({
   const [diagFilter, setDiagFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [editingLine, setEditingLine] = useState(null);
+  const [completingLine, setCompletingLine] = useState(null);
   const [showNewMoModal, setShowNewMoModal] = useState(false);
   const [newMoLineId, setNewMoLineId] = useState("M1-L1");
   const [toast, setToast] = useState(null);
@@ -1512,10 +1659,8 @@ export default function CompositeCoreDashboard({
     }
   };
 
-  const handleCompleteMo = async (row) => {
+  const handleOpenCompleteMoModal = (row) => {
     if (!canEdit) return;
-    const labelMo = row.moNumber || "(tanpa nomor MO)";
-
     if (row.moNumber) {
       const dupErr = findDuplicateMoError({
         moNumber: row.moNumber,
@@ -1528,32 +1673,32 @@ export default function CompositeCoreDashboard({
         return;
       }
     }
+    setCompletingLine(row);
+  };
 
-    const ok = window.confirm(
-      `Tutup & arsipkan MO ${labelMo} pada ${row.id} (${row.winderId})? Line lain tetap jalan.`
-    );
-    if (!ok) return;
+  const handleConfirmCompleteMo = async ({ line, totalMeter, finishedAt, notes }) => {
+    if (!canEdit) return;
+    const labelMo = line.moNumber || "(tanpa nomor MO)";
 
-    const nowIso = new Date().toISOString();
     try {
       setSaving(true);
       await recordMoHistory({
-        mo_number: row.moNumber ? row.moNumber.trim() : `MO-${row.id}-${Date.now()}`,
-        unit_label: row.id,
-        linked_codes: [row.id],
-        winder_id: row.winderId,
-        set_speed_ipm: row.speedSetInch ? Number(row.speedSetInch) : null,
-        total_meter: Number(row.currentMeter || 0),
-        target_meter: Number(row.metrics.finalTargetMeter || DEFAULT_TARGET_METERS),
-        started_at: row.startTime || nowIso,
-        finished_at: nowIso,
-        notes: row.notes || "MO selesai",
+        mo_number: line.moNumber ? line.moNumber.trim() : `MO-${line.id}-${Date.now()}`,
+        unit_label: line.id,
+        linked_codes: [line.id],
+        winder_id: line.winderId,
+        set_speed_ipm: line.speedSetInch ? Number(line.speedSetInch) : null,
+        total_meter: Number(totalMeter),
+        target_meter: Number(line.metrics?.finalTargetMeter || line.targetMeter || DEFAULT_TARGET_METERS),
+        started_at: line.startTime || finishedAt,
+        finished_at: finishedAt,
+        notes,
       });
 
       const resetPayload = {
         mo_number: null,
-        started_at: nowIso,
-        last_checked_at: nowIso,
+        started_at: finishedAt,
+        last_checked_at: finishedAt,
         set_speed_ipm: 54,
         current_meter: 0,
         is_extended: false,
@@ -1562,13 +1707,13 @@ export default function CompositeCoreDashboard({
       };
 
       try {
-        await updateProductionLine(row.id, {
+        await updateProductionLine(line.id, {
           ...resetPayload,
           status: "STANDBY",
         });
       } catch (standbyErr) {
         if (standbyErr?.code === "23514" || /status_check/i.test(standbyErr?.message || "")) {
-          await updateProductionLine(row.id, {
+          await updateProductionLine(line.id, {
             ...resetPayload,
             status: "PAUSED",
           });
@@ -1578,6 +1723,7 @@ export default function CompositeCoreDashboard({
       }
 
       await loadLines({ silent: true });
+      setCompletingLine(null);
       showToast(`MO ${labelMo} tamat & masuk arsip.`);
     } catch (err) {
       console.error("Gagal selesaikan MO:", formatSupabaseError(err), err);
@@ -1948,7 +2094,7 @@ export default function CompositeCoreDashboard({
               canEdit={canEdit}
               saving={saving}
               onEdit={(row) => setEditingLine(row)}
-              onCompleteMo={handleCompleteMo}
+              onCompleteMo={handleOpenCompleteMoModal}
               onOpenNewMo={(lineId) => {
                 setNewMoLineId(lineId);
                 setShowNewMoModal(true);
@@ -2157,7 +2303,7 @@ export default function CompositeCoreDashboard({
                                   Edit
                                 </button>
                                 <button
-                                  onClick={() => handleCompleteMo(row)}
+                                  onClick={() => handleOpenCompleteMoModal(row)}
                                   disabled={saving}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-400 hover:text-slate-950 text-emerald-300 text-xs font-semibold transition"
                                 >
@@ -2271,10 +2417,19 @@ export default function CompositeCoreDashboard({
           <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
           <div className="font-mono">
             <strong className="text-slate-200">TELEMETRY RULE:</strong>{" "}
-            Supabase Realtime + 60s pulse • W1–W10 • CSV ekspor WIB • Anti-duplikat MO aktif & arsip.
+            Supabase Realtime + 60s pulse • W1–W10 • Konfirmasi selesai (meter, waktu WIB, keterangan) • CSV WIB.
           </div>
         </footer>
       </main>
+
+      {completingLine && canEdit && (
+        <CompleteMoModal
+          line={completingLine}
+          isSaving={saving}
+          onClose={() => setCompletingLine(null)}
+          onConfirm={handleConfirmCompleteMo}
+        />
+      )}
 
       {editingLine && canEdit && (
         <EditLineModal
