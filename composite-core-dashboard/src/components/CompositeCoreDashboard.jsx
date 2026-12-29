@@ -1038,26 +1038,26 @@ function MachineScorecardGrid({
 // ============================================================================
 function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
   const [form, setForm] = useState({
+    nik: "",
     fullName: "",
+    phone: "",
     email: "",
     role: "operator",
-    shift: "Shift 1",
-    department: "Composite Core",
   });
   const [error, setError] = useState("");
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!form.fullName.trim() || !form.email.trim()) {
-      setError("Nama lengkap dan email wajib diisi.");
+    if (!form.nik.trim() || !form.fullName.trim() || !form.phone.trim() || !form.email.trim()) {
+      setError("NIK, Nama Lengkap, No HP, dan Email wajib diisi.");
       return;
     }
     onSubmit({
+      nik: form.nik.trim(),
       fullName: form.fullName.trim(),
+      phone: form.phone.trim(),
       email: form.email.trim().toLowerCase(),
       role: form.role,
-      shift: form.shift,
-      department: form.department.trim() || "Composite Core",
     });
   };
 
@@ -1067,7 +1067,7 @@ function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#EFE6DF] shrink-0">
           <div>
             <h2 className="text-base font-bold font-mono text-[#C85F27]">TAMBAH KARYAWAN</h2>
-            <p className="text-xs text-[#7B6D62]">Daftarkan personel operator / viewer</p>
+            <p className="text-xs text-[#7B6D62]">Daftarkan personel operator / supervisor / manager</p>
           </div>
           <button onClick={onClose} className="p-2 rounded-lg hover:bg-[#FAF6F3]" aria-label="Tutup modal">
             <X className="w-5 h-5" />
@@ -1082,6 +1082,21 @@ function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
           )}
 
           <div>
+            <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">NIK</label>
+            <input
+              type="text"
+              value={form.nik}
+              onChange={(e) => {
+                setError("");
+                setForm({ ...form, nik: e.target.value });
+              }}
+              placeholder="Contoh: 20260123"
+              className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm font-mono"
+              required
+            />
+          </div>
+
+          <div>
             <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">Nama Lengkap</label>
             <input
               type="text"
@@ -1092,6 +1107,21 @@ function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
               }}
               placeholder="Contoh: Budi Santoso"
               className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">No HP</label>
+            <input
+              type="tel"
+              value={form.phone}
+              onChange={(e) => {
+                setError("");
+                setForm({ ...form, phone: e.target.value });
+              }}
+              placeholder="Contoh: 081234567890"
+              className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm font-mono"
               required
             />
           </div>
@@ -1111,41 +1141,17 @@ function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">Role</label>
-              <select
-                value={form.role}
-                onChange={(e) => setForm({ ...form, role: e.target.value })}
-                className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm"
-              >
-                <option value="operator">operator</option>
-                <option value="viewer">viewer</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">Shift</label>
-              <select
-                value={form.shift}
-                onChange={(e) => setForm({ ...form, shift: e.target.value })}
-                className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm"
-              >
-                <option value="Shift 1">Shift 1</option>
-                <option value="Shift 2">Shift 2</option>
-                <option value="Shift 3">Shift 3</option>
-              </select>
-            </div>
-          </div>
-
           <div>
-            <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">Departemen</label>
-            <input
-              type="text"
-              value={form.department}
-              onChange={(e) => setForm({ ...form, department: e.target.value })}
+            <label className="block text-xs font-semibold mb-1 text-[#5B4F46]">Role</label>
+            <select
+              value={form.role}
+              onChange={(e) => setForm({ ...form, role: e.target.value })}
               className="w-full rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] px-3 py-2 text-sm"
-            />
+            >
+              <option value="operator">operator</option>
+              <option value="supervisor">supervisor</option>
+              <option value="manager">manager</option>
+            </select>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#EFE6DF] sticky bottom-0 bg-white">
@@ -2070,11 +2076,11 @@ export default function CompositeCoreDashboard({
         .from("employees")
         .insert([
           {
+            nik: emp.nik,
             full_name: emp.fullName,
+            phone: emp.phone,
             email: emp.email,
             role: emp.role,
-            shift: emp.shift,
-            department: emp.department,
           },
         ])
         .select()
@@ -2084,11 +2090,11 @@ export default function CompositeCoreDashboard({
         setEmployees((prev) => [
           {
             id: `local-${Date.now()}`,
+            nik: emp.nik,
             full_name: emp.fullName,
+            phone: emp.phone,
             email: emp.email,
             role: emp.role,
-            shift: emp.shift,
-            department: emp.department,
           },
           ...prev,
         ]);
@@ -2748,21 +2754,21 @@ export default function CompositeCoreDashboard({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="font-mono border-b bg-[#FAF6F3] text-[#6E6056] border-[#E8DDD5]">
+                    <th className="py-2.5 px-3 font-semibold">NIK</th>
                     <th className="py-2.5 px-3 font-semibold">Nama</th>
+                    <th className="py-2.5 px-3 font-semibold">No HP</th>
                     <th className="py-2.5 px-3 font-semibold">Email</th>
                     <th className="py-2.5 px-3 font-semibold">Role</th>
-                    <th className="py-2.5 px-3 font-semibold">Shift</th>
-                    <th className="py-2.5 px-3 font-semibold">Departemen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE6DF]">
                   {employees.map((emp) => (
                     <tr key={emp.id} className="hover:bg-[#FDF2EC]/60">
+                      <td className="py-2.5 px-3 font-mono text-[#6E6056]">{emp.nik || "-"}</td>
                       <td className="py-2.5 px-3 font-semibold text-[#241C18]">{emp.full_name}</td>
+                      <td className="py-2.5 px-3 font-mono text-[#6E6056]">{emp.phone || "-"}</td>
                       <td className="py-2.5 px-3 font-mono text-[#6E6056]">{emp.email}</td>
                       <td className="py-2.5 px-3 font-mono uppercase text-[#C85F27]">{emp.role}</td>
-                      <td className="py-2.5 px-3 font-mono">{emp.shift}</td>
-                      <td className="py-2.5 px-3 text-[#6E6056]">{emp.department}</td>
                     </tr>
                   ))}
                 </tbody>
