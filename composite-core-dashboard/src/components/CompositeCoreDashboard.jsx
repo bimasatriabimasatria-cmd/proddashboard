@@ -69,9 +69,9 @@ function hasActiveMo(line) {
 function getWinderCode(machineNo, lineNo) {
   const m = Number(machineNo);
   const l = Number(lineNo);
-  if (!Number.isFinite(m) || m < 1 || m > 5) return "W1";
+  if (!Number.isFinite(m) || m < 1 || m > 5) return "W2";
   const base = (m - 1) * 2;
-  return l === 1 ? `W${base + 1}` : `W${base + 2}`;
+  return l === 1 ? `W${base + 2}` : `W${base + 1}`;
 }
 
 function normalizeWinderId(rawWinderId, machineNo, lineNo) {
@@ -237,7 +237,7 @@ function mapDbRowToUiLine(row) {
     id: row.line_code,
     machine,
     line: lineNo,
-    winderId: normalizeWinderId(row.winder_id, machineNum, lineNo),
+    winderId: getWinderCode(machineNum, lineNo),
     isSharedWinder,
     moNumber,
     status,
@@ -2187,7 +2187,7 @@ export default function CompositeCoreDashboard({
                 </span>
               </div>
               <p className="text-xs font-mono text-slate-400">
-                {userEmail ? `${userEmail} • ` : ""}5 RIGS • 15 LANES • W1–W10 • 60S PULSE • WIB
+                {userEmail ? `${userEmail} • ` : ""}5 RIGS • 15 LANES • W1–W10 (L1 genap, L2/L3 ganjil) • WIB
               </p>
             </div>
           </div>
@@ -2278,7 +2278,7 @@ export default function CompositeCoreDashboard({
               {kpis.activeCount} / {kpis.totalCount}
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              W1–W10 • L2 & L3 berbagi winder, MO tetap pisah
+              W1–W10 • L1 genap, L2 & L3 sharing ganjil
             </p>
           </div>
 
@@ -2406,7 +2406,7 @@ export default function CompositeCoreDashboard({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="MO, M1-L1, W1..."
+                  placeholder="MO, M1-L1, W2..."
                   className={`pl-9 pr-3 py-1.5 rounded-xl border text-xs w-44 font-mono ${
                     isDark
                       ? "border-slate-700 bg-slate-950 text-slate-100"
@@ -2801,7 +2801,7 @@ export default function CompositeCoreDashboard({
             <strong className={isDark ? "text-slate-200" : "text-slate-800"}>
               TELEMETRY RULE:
             </strong>{" "}
-            Modal scrollable • Dark/Light toggle • Rundown Next Start (11h baku) • Supabase Realtime + 60s pulse • WIB.
+            Winder L1 genap (W2,W4,W6,W8,W10) & L2/L3 ganjil (W1,W3,W5,W7,W9) • Modal scrollable • WIB.
           </div>
         </footer>
       </main>
