@@ -1106,7 +1106,7 @@ function MachineScorecardGrid({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-400 hover:text-slate-950 text-cyan-400 text-[11px] font-semibold transition"
                             >
                               <Plus className="w-3 h-3" />
-                              + MO
+                              MO
                             </button>
                           )
                         ) : (
