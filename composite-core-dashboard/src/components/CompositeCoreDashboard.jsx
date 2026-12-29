@@ -2169,7 +2169,7 @@ export default function CompositeCoreDashboard({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-black tracking-tight uppercase">
-                  Composite Core // Command Deck
+                  CCI PRODUCTION SYSTEM
                 </h1>
                 <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                   LIVE: {realtimeStatus}
