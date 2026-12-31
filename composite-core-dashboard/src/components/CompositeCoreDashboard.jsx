@@ -31,6 +31,7 @@ import {
   Copy,
   UserPlus,
   Users,
+  CalendarRange,
 } from "lucide-react";
 
 // ============================================================================
@@ -43,6 +44,10 @@ const STATUS_OPTIONS = ["RUNNING", "STANDBY", "PAUSED", "MAINTENANCE", "COMPLETE
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
 const LIVE_TICK_MS = 60_000;
 const ACCENT_HEX = "#E87A3E";
+const SHIFT_STORAGE_KEY = "cci_shift_config_v1";
+
+// Tanggal anchor kalender: Kamis, 31 Desember 2026 (UTC midnight untuk hitung hari)
+const ANCHOR_DAY_INDEX = Math.floor(Date.UTC(2026, 11, 31) / 86_400_000);
 
 const RUNDOWN_STEPS = [
   { label: "Sampel", minutes: 30 },
@@ -54,6 +59,144 @@ const RUNDOWN_STEPS = [
   { label: "Startup dan selesai", minutes: 90 },
   { label: "5S", minutes: 30 },
 ];
+
+// ============================================================================
+// LOGIKA SHIFT KERJA (24/7 & 24/5)
+// ============================================================================
+function toDayIndexWib(dateInput) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const parts = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+  const [y, m, day] = parts.split("-").map(Number);
+  return Math.floor(Date.UTC(y, m - 1, day) / 86_400_000);
+}
+
+function toIsoDateWib(dayIndex) {
+  return new Date(dayIndex * 86_400_000).toISOString().slice(0, 10);
+}
+
+function formatDayShortId(dayIndex) {
+  const d = new Date(dayIndex * 86_400_000);
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "UTC",
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+  }).format(d);
+}
+
+// Bangun 1 siklus penuh 24/7 (20 hari) untuk 1 grup:
+// S3 (5 kerja) -> 2 libur -> S2 (5 kerja) -> 2 libur -> S1 (5 kerja) -> 1 libur
+function build247Cycle(startShift, startDayInBlock) {
+  const blocks = [
+    { shift: 3, workDays: 5, restDays: 2, nextShift: 2 },
+    { shift: 2, workDays: 5, restDays: 2, nextShift: 1 },
+    { shift: 1, workDays: 5, restDays: 1, nextShift: 3 },
+  ];
+  const cycle = [];
+  let curShift = startShift;
+
+  for (let b = 0; b < 3; b += 1) {
+    const spec = blocks.find((x) => x.shift === curShift) || blocks[0];
+    for (let i = 1; i <= spec.workDays; i += 1) {
+      cycle.push({
+        type: "WORK",
+        shift: curShift,
+        dayInBlock: i,
+        label: `Shift ${curShift} • H${i}`,
+      });
+    }
+    for (let r = 1; r <= spec.restDays; r += 1) {
+      cycle.push({
+        type: "OFF",
+        shift: null,
+        dayInBlock: r,
+        nextShift: spec.nextShift,
+        label: `Libur ${r}/${spec.restDays} → S${spec.nextShift}`,
+      });
+    }
+    curShift = spec.nextShift;
+  }
+
+  // Offset awal relatif terhadap siklus 20 hari
+  const initialIndex = (() => {
+    if (startShift === 2) return 7 + Math.max(0, Math.min(4, startDayInBlock - 1));
+    if (startShift === 3) return Math.max(0, Math.min(4, startDayInBlock - 1));
+    if (startShift === 1) return 14 + Math.max(0, Math.min(4, startDayInBlock - 1));
+    return 19; // Libur pertama setelah 30 Des Shift 2
+  })();
+
+  return { cycle, initialIndex };
+}
+
+function get247Assignment(groupNo, dayIndex) {
+  const seeds = {
+    1: { startShift: 2, startDayInBlock: 1, offsetOverride: 7 }, // Kamis 31 Des: Shift 2 H1
+    2: { startShift: 3, startDayInBlock: 3, offsetOverride: 2 }, // Kamis 31 Des: Shift 3 H3
+    3: { startShift: 1, startDayInBlock: 4, offsetOverride: 17 }, // Kamis 31 Des: Shift 1 H4
+    4: { startShift: 2, startDayInBlock: 5, offsetOverride: 12 }, // Kamis 31 Des: Libur 1 (setelah 30 Des S2)
+  };
+  const seed = seeds[groupNo] || seeds[1];
+  const { cycle } = build247Cycle(seed.startShift, seed.startDayInBlock);
+  const diff = dayIndex - ANCHOR_DAY_INDEX;
+  const idx =
+    (((seed.offsetOverride + diff) % cycle.length) + cycle.length) %
+    cycle.length;
+  return cycle[idx];
+}
+
+// Senin 28 Des 2026 = dayIndex ANCHOR_DAY_INDEX - 3
+function get245Assignment(groupNo, dayIndex) {
+  const d = new Date(dayIndex * 86_400_000);
+  const dow = d.getUTCDay(); // 0=Min, 1=Sen, ..., 6=Sab
+  const mondayAnchor = ANCHOR_DAY_INDEX - 3; // Sen 28 Des 2026
+  const weekDiff = Math.floor((dayIndex - mondayAnchor) / 7);
+
+  // Rotasi tiap Senin: S3 -> S2 -> S1
+  const rotOrder = [3, 2, 1];
+  const baseShift = (((groupNo - 1) - weekDiff) % 3 + 3) % 3;
+  const shift = rotOrder[baseShift];
+
+  if (dow === 0 || dow === 6) {
+    const nextShift = rotOrder[(((groupNo - 1) - (weekDiff + 1)) % 3 + 3) % 3];
+    return {
+      type: "OFF",
+      shift: null,
+      dayInBlock: dow === 6 ? 1 : 2,
+      label: `Libur (${dow === 6 ? "Sabtu" : "Minggu"}) → S${nextShift}`,
+    };
+  }
+
+  return {
+    type: "WORK",
+    shift,
+    dayInBlock: dow,
+    label: `Shift ${shift} • H${dow}`,
+  };
+}
+
+function createDefaultShiftState() {
+  return {
+    activeMode: "24/7",
+    groups: {
+      "24/7": [
+        { groupNo: 1, memberCount: 2, memberIds: [] },
+        { groupNo: 2, memberCount: 2, memberIds: [] },
+        { groupNo: 3, memberCount: 2, memberIds: [] },
+        { groupNo: 4, memberCount: 2, memberIds: [] },
+      ],
+      "24/5": [
+        { groupNo: 1, memberCount: 2, memberIds: [] },
+        { groupNo: 2, memberCount: 2, memberIds: [] },
+        { groupNo: 3, memberCount: 2, memberIds: [] },
+      ],
+    },
+  };
+}
 
 function formatSupabaseError(err) {
   if (!err) return "Error tidak diketahui";
@@ -414,6 +557,245 @@ function computeLineMetrics(line, nowMs = Date.now()) {
     diagnosticLabel,
     diagnosticSeverity,
   };
+}
+
+// ============================================================================
+// KOMPONEN SHIFT KERJA (24/7 & 24/5)
+// ============================================================================
+function ShiftScheduleSection({
+  shiftState,
+  employees,
+  canEdit,
+  onChangeMode,
+  onUpdateGroup,
+}) {
+  const [selectedDateStr, setSelectedDateStr] = useState("2026-12-31");
+  const mode = shiftState.activeMode;
+  const groups = shiftState.groups[mode] || [];
+  const selectedDayIndex = useMemo(() => {
+    const parsed = new Date(`${selectedDateStr}T12:00:00+07:00`);
+    return Number.isNaN(parsed.getTime())
+      ? ANCHOR_DAY_INDEX
+      : toDayIndexWib(parsed);
+  }, [selectedDateStr]);
+
+  const previewDays = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => selectedDayIndex + i),
+    [selectedDayIndex]
+  );
+
+  const getEmployeeLabel = useCallback(
+    (id) => {
+      const found = employees.find((e) => String(e.id) === String(id));
+      if (!found) return String(id);
+      return `${found.full_name}${found.nik ? ` (${found.nik})` : ""}`;
+    },
+    [employees]
+  );
+
+  return (
+    <section className="bg-white border border-[#E8DDD5] rounded-2xl shadow-xs overflow-hidden">
+      <div className="p-4 sm:p-5 border-b border-[#E8DDD5] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <div className="p-2 rounded-xl bg-[#FDF2EC] text-[#C85F27] border border-[#F3D2BE]">
+            <CalendarRange className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-black uppercase tracking-wide text-[#241C18]">
+              Shift Kerja & Rotasi Grup
+            </h2>
+            <p className="text-xs text-[#7B6D62]">
+              {mode === "24/7"
+                ? "4 Grup • S3 (5 kerja, 2 libur → S2) • S2 (5 kerja, 2 libur → S1) • S1 (5 kerja, 1 libur → S3)"
+                : "3 Grup • Senin–Jumat 3 shift (Sabtu–Minggu libur) • Rotasi tiap Senin"}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 rounded-xl border border-[#E8DDD5] bg-[#FAF6F3]">
+            <button
+              onClick={() => onChangeMode("24/7")}
+              className={`px-3 py-1 rounded-lg text-xs font-mono font-bold ${
+                mode === "24/7"
+                  ? "bg-[#E87A3E] text-white"
+                  : "text-[#6E6056] hover:text-[#241C18]"
+              }`}
+            >
+              24/7 (4 Grup)
+            </button>
+            <button
+              onClick={() => onChangeMode("24/5")}
+              className={`px-3 py-1 rounded-lg text-xs font-mono font-bold ${
+                mode === "24/5"
+                  ? "bg-[#E87A3E] text-white"
+                  : "text-[#6E6056] hover:text-[#241C18]"
+              }`}
+            >
+              24/5 (3 Grup)
+            </button>
+          </div>
+
+          <input
+            type="date"
+            value={selectedDateStr}
+            onChange={(e) => setSelectedDateStr(e.target.value)}
+            className="rounded-xl border border-[#D9CBBF] bg-[#FAF6F3] text-[#241C18] px-3 py-1.5 text-xs font-mono"
+          />
+        </div>
+      </div>
+
+      {/* Kartu Konfigurasi Member per Grup */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 p-4 sm:p-5">
+        {groups.map((grp) => {
+          const assignment =
+            mode === "24/7"
+              ? get247Assignment(grp.groupNo, selectedDayIndex)
+              : get245Assignment(grp.groupNo, selectedDayIndex);
+
+          return (
+            <div
+              key={`${mode}-g${grp.groupNo}`}
+              className="rounded-2xl border border-[#E8DDD5] bg-[#FAF6F3] p-4 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[#E8DDD5]">
+                <div>
+                  <div className="font-mono text-sm font-black text-[#241C18]">
+                    Grup {grp.groupNo}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#7B6D62]">
+                    {formatDayShortId(selectedDayIndex)}
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded border ${
+                    assignment.type === "WORK"
+                      ? "bg-[#FDF2EC] text-[#C85F27] border-[#F3D2BE]"
+                      : "bg-slate-200 text-slate-700 border-slate-300"
+                  }`}
+                >
+                  {assignment.label}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#5B4F46] mb-1">
+                  Jumlah Member
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  disabled={!canEdit}
+                  value={grp.memberCount}
+                  onChange={(e) => {
+                    const count = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                    onUpdateGroup(mode, grp.groupNo, {
+                      memberCount: count,
+                      memberIds: grp.memberIds.slice(0, count),
+                    });
+                  }}
+                  className="w-full rounded-xl border border-[#D9CBBF] bg-white px-3 py-1.5 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[#5B4F46]">
+                  Pilih Member ({grp.memberIds.length}/{grp.memberCount})
+                </div>
+                {Array.from({ length: grp.memberCount }, (_, slotIdx) => {
+                  const selectedId = grp.memberIds[slotIdx] || "";
+                  return (
+                    <select
+                      key={slotIdx}
+                      disabled={!canEdit}
+                      value={selectedId}
+                      onChange={(e) => {
+                        const nextIds = [...grp.memberIds];
+                        nextIds[slotIdx] = e.target.value;
+                        onUpdateGroup(mode, grp.groupNo, {
+                          memberIds: nextIds.filter(Boolean),
+                        });
+                      }}
+                      className="w-full rounded-lg border border-[#D9CBBF] bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="">-- Pilih Karyawan Slot {slotIdx + 1} --</option>
+                      {employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.full_name} {emp.nik ? `(${emp.nik})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })}
+                {grp.memberIds.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {grp.memberIds.map((id) => (
+                      <span
+                        key={id}
+                        className="px-2 py-0.5 text-[10px] font-mono rounded-full bg-white border border-[#E8DDD5] text-[#5B4F46]"
+                      >
+                        {getEmployeeLabel(id)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Matriks 7 Hari */}
+      <div className="px-4 sm:px-5 pb-5">
+        <div className="text-xs font-mono font-bold uppercase text-[#6E6056] mb-2">
+          Proyeksi 7 Hari ({mode}) mulai {toIsoDateWib(selectedDayIndex)}
+        </div>
+        <div className="overflow-x-auto border border-[#E8DDD5] rounded-xl">
+          <table className="w-full text-left border-collapse text-xs font-mono">
+            <thead>
+              <tr className="bg-[#FAF6F3] text-[#6E6056] border-b border-[#E8DDD5]">
+                <th className="py-2 px-3">Grup</th>
+                {previewDays.map((dayIdx) => (
+                  <th key={dayIdx} className="py-2 px-3 whitespace-nowrap">
+                    {formatDayShortId(dayIdx)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EFE6DF]">
+              {groups.map((grp) => (
+                <tr key={grp.groupNo}>
+                  <td className="py-2 px-3 font-bold text-[#241C18]">
+                    Grup {grp.groupNo}
+                  </td>
+                  {previewDays.map((dayIdx) => {
+                    const a =
+                      mode === "24/7"
+                        ? get247Assignment(grp.groupNo, dayIdx)
+                        : get245Assignment(grp.groupNo, dayIdx);
+                    return (
+                      <td key={dayIdx} className="py-2 px-3 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            a.type === "WORK"
+                              ? "bg-[#FDF2EC] text-[#C85F27]"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {a.type === "WORK" ? `S${a.shift}·H${a.dayInBlock}` : "LIBUR"}
+                        </span>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 // ============================================================================
@@ -1719,6 +2101,28 @@ export default function CompositeCoreDashboard({
   const [lines, setLines] = useState(() => createSeedData());
   const [moHistory, setMoHistory] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [shiftState, setShiftState] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(SHIFT_STORAGE_KEY);
+      if (!raw) return createDefaultShiftState();
+      const parsed = JSON.parse(raw);
+      const base = createDefaultShiftState();
+      return {
+        activeMode: parsed?.activeMode === "24/5" ? "24/5" : "24/7",
+        groups: {
+          "24/7": Array.isArray(parsed?.groups?.["24/7"])
+            ? parsed.groups["24/7"]
+            : base.groups["24/7"],
+          "24/5": Array.isArray(parsed?.groups?.["24/5"])
+            ? parsed.groups["24/5"]
+            : base.groups["24/5"],
+        },
+      };
+    } catch {
+      return createDefaultShiftState();
+    }
+  });
+
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [viewMode, setViewMode] = useState("scorecard"); // "scorecard" | "table"
   const [loading, setLoading] = useState(true);
@@ -1739,6 +2143,57 @@ export default function CompositeCoreDashboard({
     window.clearTimeout(window.__prodToastTimer);
     window.__prodToastTimer = window.setTimeout(() => setToast(null), 4500);
   }, []);
+
+  const persistShiftState = useCallback((nextState) => {
+    setShiftState(nextState);
+    try {
+      window.localStorage.setItem(SHIFT_STORAGE_KEY, JSON.stringify(nextState));
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  const handleChangeShiftMode = useCallback(
+    (nextMode) => {
+      persistShiftState({ ...shiftState, activeMode: nextMode });
+    },
+    [shiftState, persistShiftState]
+  );
+
+  const handleUpdateShiftGroup = useCallback(
+    async (mode, groupNo, patch) => {
+      const currentGroups = shiftState.groups[mode] || [];
+      const targetGroup = currentGroups.find((g) => g.groupNo === groupNo);
+      const nextGroups = currentGroups.map((g) =>
+        g.groupNo === groupNo ? { ...g, ...patch } : g
+      );
+      const nextState = {
+        ...shiftState,
+        groups: { ...shiftState.groups, [mode]: nextGroups },
+      };
+      persistShiftState(nextState);
+
+      const merged = { ...(targetGroup || {}), ...patch };
+      try {
+        await supabase.from("shift_groups").upsert(
+          [
+            {
+              id: `${mode}-G${groupNo}`,
+              mode,
+              group_no: groupNo,
+              member_count: merged.memberCount ?? 1,
+              member_ids: merged.memberIds ?? [],
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          { onConflict: "id" }
+        );
+      } catch {
+        // fallback ke localStorage jika tabel shift_groups belum ada
+      }
+    },
+    [shiftState, persistShiftState]
+  );
 
   const handleCopyRundown = useCallback(
     async (text) => {
@@ -1763,14 +2218,15 @@ export default function CompositeCoreDashboard({
     async ({ silent = false } = {}) => {
       try {
         if (!silent) setLoading(true);
-        const [rows, historyRows, empResp] = await Promise.all([
+        const [rows, historyRows, empResp, shiftResp] = await Promise.all([
           fetchProductionLines(),
           fetchMoHistory(200).catch(() => []),
           supabase
             .from("employees")
             .select("*")
             .order("created_at", { ascending: false })
-            .limit(50),
+            .limit(100),
+          supabase.from("shift_groups").select("*"),
         ]);
         if (Array.isArray(rows) && rows.length > 0) {
           setLines(rows.map(mapDbRowToUiLine));
@@ -1786,6 +2242,27 @@ export default function CompositeCoreDashboard({
         setMoHistory(dedupedHistory);
         if (!empResp?.error && Array.isArray(empResp?.data)) {
           setEmployees(empResp.data);
+        }
+        if (!shiftResp?.error && Array.isArray(shiftResp?.data) && shiftResp.data.length > 0) {
+          setShiftState((prev) => {
+            const nextGroups = {
+              "24/7": [...prev.groups["24/7"]],
+              "24/5": [...prev.groups["24/5"]],
+            };
+            for (const row of shiftResp.data) {
+              const m = row.mode === "24/5" ? "24/5" : "24/7";
+              nextGroups[m] = nextGroups[m].map((g) =>
+                g.groupNo === row.group_no
+                  ? {
+                      ...g,
+                      memberCount: Number(row.member_count || g.memberCount || 1),
+                      memberIds: Array.isArray(row.member_ids) ? row.member_ids : [],
+                    }
+                  : g
+              );
+            }
+            return { ...prev, groups: nextGroups };
+          });
         }
         setNowTick(Date.now());
       } catch (err) {
@@ -2273,7 +2750,7 @@ export default function CompositeCoreDashboard({
       )}
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* KPI STRIP (3 KOLOM) */}
+        {/* KPI STRIP */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-white border border-[#E8DDD5] rounded-2xl p-5 shadow-xs">
             <div className="flex items-center justify-between text-[#7B6D62] text-xs font-mono uppercase mb-2">
@@ -2660,6 +3137,15 @@ export default function CompositeCoreDashboard({
             </div>
           )}
         </section>
+
+        {/* SHIFT KERJA 24/7 & 24/5 */}
+        <ShiftScheduleSection
+          shiftState={shiftState}
+          employees={employees}
+          canEdit={canEdit}
+          onChangeMode={handleChangeShiftMode}
+          onUpdateGroup={handleUpdateShiftGroup}
+        />
 
         {/* RUNDOWN ESTIMASI NEXT START MESIN */}
         <NextStartRundownSection
