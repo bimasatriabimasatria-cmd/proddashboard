@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   fetchProductionLines,
   updateProductionLine,
@@ -32,6 +32,7 @@ import {
   UserPlus,
   Users,
   CalendarRange,
+  BellRing,
 } from "lucide-react";
 
 // ============================================================================
@@ -42,9 +43,10 @@ const DEFAULT_TARGET_METERS = 7360;
 const SPEED_OPTIONS = [54, 42]; // inch / menit
 const STATUS_OPTIONS = ["RUNNING", "STANDBY", "PAUSED", "MAINTENANCE", "COMPLETED"];
 const MACHINES = ["M1", "M2", "M3", "M4", "M5"];
+const MEMBER_POSITIONS = ["Resin", "Pultrution", "Winder"];
 const LIVE_TICK_MS = 60_000;
 const ACCENT_HEX = "#E87A3E";
-const SHIFT_STORAGE_KEY = "cci_shift_config_v1";
+const SHIFT_STORAGE_KEY = "cci_shift_config_v2";
 
 // Tanggal anchor kalender: Kamis, 31 Desember 2026 (UTC midnight untuk hitung hari)
 const ANCHOR_DAY_INDEX = Math.floor(Date.UTC(2026, 11, 31) / 86_400_000);
@@ -89,8 +91,6 @@ function formatDayShortId(dayIndex) {
   }).format(d);
 }
 
-// Bangun 1 siklus penuh 24/7 (20 hari) untuk 1 grup:
-// S3 (5 kerja) -> 2 libur -> S2 (5 kerja) -> 2 libur -> S1 (5 kerja) -> 1 libur
 function build247Cycle(startShift, startDayInBlock) {
   const blocks = [
     { shift: 3, workDays: 5, restDays: 2, nextShift: 2 },
@@ -122,12 +122,11 @@ function build247Cycle(startShift, startDayInBlock) {
     curShift = spec.nextShift;
   }
 
-  // Offset awal relatif terhadap siklus 20 hari
   const initialIndex = (() => {
     if (startShift === 2) return 7 + Math.max(0, Math.min(4, startDayInBlock - 1));
     if (startShift === 3) return Math.max(0, Math.min(4, startDayInBlock - 1));
     if (startShift === 1) return 14 + Math.max(0, Math.min(4, startDayInBlock - 1));
-    return 19; // Libur pertama setelah 30 Des Shift 2
+    return 19;
   })();
 
   return { cycle, initialIndex };
@@ -135,10 +134,10 @@ function build247Cycle(startShift, startDayInBlock) {
 
 function get247Assignment(groupNo, dayIndex) {
   const seeds = {
-    1: { startShift: 2, startDayInBlock: 1, offsetOverride: 7 }, // Kamis 31 Des: Shift 2 H1
-    2: { startShift: 3, startDayInBlock: 3, offsetOverride: 2 }, // Kamis 31 Des: Shift 3 H3
-    3: { startShift: 1, startDayInBlock: 4, offsetOverride: 17 }, // Kamis 31 Des: Shift 1 H4
-    4: { startShift: 2, startDayInBlock: 5, offsetOverride: 12 }, // Kamis 31 Des: Libur 1 (setelah 30 Des S2)
+    1: { startShift: 2, startDayInBlock: 1, offsetOverride: 7 },
+    2: { startShift: 3, startDayInBlock: 3, offsetOverride: 2 },
+    3: { startShift: 1, startDayInBlock: 4, offsetOverride: 17 },
+    4: { startShift: 2, startDayInBlock: 5, offsetOverride: 12 },
   };
   const seed = seeds[groupNo] || seeds[1];
   const { cycle } = build247Cycle(seed.startShift, seed.startDayInBlock);
@@ -149,14 +148,12 @@ function get247Assignment(groupNo, dayIndex) {
   return cycle[idx];
 }
 
-// Senin 28 Des 2026 = dayIndex ANCHOR_DAY_INDEX - 3
 function get245Assignment(groupNo, dayIndex) {
   const d = new Date(dayIndex * 86_400_000);
-  const dow = d.getUTCDay(); // 0=Min, 1=Sen, ..., 6=Sab
-  const mondayAnchor = ANCHOR_DAY_INDEX - 3; // Sen 28 Des 2026
+  const dow = d.getUTCDay();
+  const mondayAnchor = ANCHOR_DAY_INDEX - 3;
   const weekDiff = Math.floor((dayIndex - mondayAnchor) / 7);
 
-  // Rotasi tiap Senin: S3 -> S2 -> S1
   const rotOrder = [3, 2, 1];
   const baseShift = (((groupNo - 1) - weekDiff) % 3 + 3) % 3;
   const shift = rotOrder[baseShift];
@@ -179,23 +176,88 @@ function get245Assignment(groupNo, dayIndex) {
   };
 }
 
+function normalizeGroupMembers(group) {
+  const rawList = Array.isArray(group?.members)
+    ? group.members
+    : Array.isArray(group?.member_ids)
+    ? group.member_ids.map((id) => ({ employeeId: String(id), position: "Winder" }))
+    : [];
+  const count = Math.max(1, Math.min(20, Number(group?.memberCount ?? group?.member_count ?? 2) || 2));
+  const members = rawList
+    .filter((m) => m && (m.employeeId || m.employee_id))
+    .slice(0, count)
+    .map((m) => ({
+      employeeId: String(m.employeeId ?? m.employee_id),
+      position: MEMBER_POSITIONS.includes(m.position) ? m.position : "Winder",
+    }));
+  return {
+    groupNo: Number(group?.groupNo ?? group?.group_no ?? 1),
+    memberCount: count,
+    members,
+  };
+}
+
 function createDefaultShiftState() {
   return {
     activeMode: "24/7",
     groups: {
       "24/7": [
-        { groupNo: 1, memberCount: 2, memberIds: [] },
-        { groupNo: 2, memberCount: 2, memberIds: [] },
-        { groupNo: 3, memberCount: 2, memberIds: [] },
-        { groupNo: 4, memberCount: 2, memberIds: [] },
+        { groupNo: 1, memberCount: 2, members: [] },
+        { groupNo: 2, memberCount: 2, members: [] },
+        { groupNo: 3, memberCount: 2, members: [] },
+        { groupNo: 4, memberCount: 2, members: [] },
       ],
       "24/5": [
-        { groupNo: 1, memberCount: 2, memberIds: [] },
-        { groupNo: 2, memberCount: 2, memberIds: [] },
-        { groupNo: 3, memberCount: 2, memberIds: [] },
+        { groupNo: 1, memberCount: 2, members: [] },
+        { groupNo: 2, memberCount: 2, members: [] },
+        { groupNo: 3, memberCount: 2, members: [] },
       ],
     },
   };
+}
+
+// ============================================================================
+// ALERT OTOMATIS (SUARA + GETAR + NOTIFIKASI BROWSER)
+// ============================================================================
+function playTargetBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.28);
+    window.setTimeout(() => ctx.close().catch(() => {}), 400);
+  } catch {
+    // ignore audio autoplay restriction
+  }
+}
+
+function triggerOperatorDeviceAlert(title, body) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([250, 120, 250]);
+    }
+  } catch {
+    // ignore vibrate error
+  }
+  playTargetBeep();
+  try {
+    if (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      new Notification(title, { body });
+    }
+  } catch {
+    // ignore notification error
+  }
 }
 
 function formatSupabaseError(err) {
@@ -465,6 +527,7 @@ function computeLineMetrics(line, nowMs = Date.now()) {
       finalTargetMeter,
       remainingMeter,
       progressPct,
+      targetReachedLive: false,
       etaActualMs: null,
       etaSetMs: null,
       etaDeltaHours: null,
@@ -491,6 +554,8 @@ function computeLineMetrics(line, nowMs = Date.now()) {
 
   const nowElapsedMinutes = Math.max(1, (nowMs - startMs) / (1000 * 60));
   const liveMeterEstimate = actualMpm * nowElapsedMinutes;
+  const targetReachedLive =
+    finalTargetMeter > 0 && liveMeterEstimate >= finalTargetMeter;
 
   const variancePct =
     expectedMeterAtCheck > 0
@@ -550,6 +615,7 @@ function computeLineMetrics(line, nowMs = Date.now()) {
     finalTargetMeter,
     remainingMeter,
     progressPct,
+    targetReachedLive,
     etaActualMs,
     etaSetMs,
     etaDeltaHours,
@@ -560,7 +626,7 @@ function computeLineMetrics(line, nowMs = Date.now()) {
 }
 
 // ============================================================================
-// KOMPONEN SHIFT KERJA (24/7 & 24/5)
+// KOMPONEN SHIFT KERJA (24/7 & 24/5) + POSISI MEMBER
 // ============================================================================
 function ShiftScheduleSection({
   shiftState,
@@ -645,13 +711,13 @@ function ShiftScheduleSection({
         </div>
       </div>
 
-      {/* Kartu Konfigurasi Member per Grup */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 p-4 sm:p-5">
         {groups.map((grp) => {
           const assignment =
             mode === "24/7"
               ? get247Assignment(grp.groupNo, selectedDayIndex)
               : get245Assignment(grp.groupNo, selectedDayIndex);
+          const members = Array.isArray(grp.members) ? grp.members : [];
 
           return (
             <div
@@ -692,7 +758,7 @@ function ShiftScheduleSection({
                     const count = Math.max(1, Math.min(20, Number(e.target.value) || 1));
                     onUpdateGroup(mode, grp.groupNo, {
                       memberCount: count,
-                      memberIds: grp.memberIds.slice(0, count),
+                      members: members.slice(0, count),
                     });
                   }}
                   className="w-full rounded-xl border border-[#D9CBBF] bg-white px-3 py-1.5 text-xs font-mono"
@@ -701,41 +767,69 @@ function ShiftScheduleSection({
 
               <div className="space-y-2">
                 <div className="text-[11px] font-semibold text-[#5B4F46]">
-                  Pilih Member ({grp.memberIds.length}/{grp.memberCount})
+                  Member & Posisi ({members.length}/{grp.memberCount})
                 </div>
                 {Array.from({ length: grp.memberCount }, (_, slotIdx) => {
-                  const selectedId = grp.memberIds[slotIdx] || "";
+                  const slot = members[slotIdx] || { employeeId: "", position: "Winder" };
                   return (
-                    <select
-                      key={slotIdx}
-                      disabled={!canEdit}
-                      value={selectedId}
-                      onChange={(e) => {
-                        const nextIds = [...grp.memberIds];
-                        nextIds[slotIdx] = e.target.value;
-                        onUpdateGroup(mode, grp.groupNo, {
-                          memberIds: nextIds.filter(Boolean),
-                        });
-                      }}
-                      className="w-full rounded-lg border border-[#D9CBBF] bg-white px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="">-- Pilih Karyawan Slot {slotIdx + 1} --</option>
-                      {employees.map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.full_name} {emp.nik ? `(${emp.nik})` : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <div key={slotIdx} className="grid grid-cols-12 gap-1.5">
+                      <select
+                        disabled={!canEdit}
+                        value={slot.employeeId}
+                        onChange={(e) => {
+                          const next = [...members];
+                          next[slotIdx] = {
+                            employeeId: e.target.value,
+                            position: slot.position || "Winder",
+                          };
+                          onUpdateGroup(mode, grp.groupNo, {
+                            members: next.filter((x) => x.employeeId),
+                          });
+                        }}
+                        className="col-span-7 rounded-lg border border-[#D9CBBF] bg-white px-2 py-1.5 text-xs"
+                      >
+                        <option value="">-- Slot {slotIdx + 1} --</option>
+                        {employees.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.full_name} {emp.nik ? `(${emp.nik})` : ""}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        disabled={!canEdit}
+                        value={slot.position || "Winder"}
+                        onChange={(e) => {
+                          if (!slot.employeeId) return;
+                          const next = [...members];
+                          next[slotIdx] = {
+                            employeeId: slot.employeeId,
+                            position: e.target.value,
+                          };
+                          onUpdateGroup(mode, grp.groupNo, {
+                            members: next.filter((x) => x.employeeId),
+                          });
+                        }}
+                        className="col-span-5 rounded-lg border border-[#D9CBBF] bg-white px-1.5 py-1.5 text-[11px] font-mono"
+                      >
+                        {MEMBER_POSITIONS.map((pos) => (
+                          <option key={pos} value={pos}>
+                            {pos}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   );
                 })}
-                {grp.memberIds.length > 0 && (
+
+                {members.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-1">
-                    {grp.memberIds.map((id) => (
+                    {members.map((m, idx) => (
                       <span
-                        key={id}
+                        key={`${m.employeeId}-${idx}`}
                         className="px-2 py-0.5 text-[10px] font-mono rounded-full bg-white border border-[#E8DDD5] text-[#5B4F46]"
                       >
-                        {getEmployeeLabel(id)}
+                        {getEmployeeLabel(m.employeeId)} • {m.position}
                       </span>
                     ))}
                   </div>
@@ -746,7 +840,6 @@ function ShiftScheduleSection({
         })}
       </div>
 
-      {/* Matriks 7 Hari */}
       <div className="px-4 sm:px-5 pb-5">
         <div className="text-xs font-mono font-bold uppercase text-[#6E6056] mb-2">
           Proyeksi 7 Hari ({mode}) mulai {toIsoDateWib(selectedDayIndex)}
@@ -822,7 +915,7 @@ function EtaComparisonChart({ rows, nowTick }) {
       targetMeter,
       meterPct,
       remainingHours,
-      isAlert: r.metrics.diagnosticSeverity === "alert",
+      isAlert: r.metrics.diagnosticSeverity === "alert" || r.metrics.targetReachedLive,
     };
   });
 
@@ -1170,7 +1263,7 @@ function MachineScorecardGrid({
         const activeLines = group.lines.filter((l) => hasActiveMo(l));
         const activeCount = activeLines.length;
         const alertCount = group.lines.filter(
-          (l) => l.metrics.diagnosticSeverity === "alert"
+          (l) => l.metrics.diagnosticSeverity === "alert" || l.metrics.targetReachedLive
         ).length;
         const totalMeter = group.lines.reduce(
           (acc, l) => acc + Number(l.currentMeter || 0),
@@ -1256,13 +1349,21 @@ function MachineScorecardGrid({
                   return (
                     <div
                       key={row.id}
-                      className="rounded-xl border border-[#E8DDD5] bg-[#FAF6F3] p-3 space-y-2"
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        m.targetReachedLive
+                          ? "border-rose-400 bg-rose-50/70"
+                          : "border-[#E8DDD5] bg-[#FAF6F3]"
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
-                              active ? "bg-[#E87A3E]" : "bg-[#C7B9AE]"
+                              m.targetReachedLive
+                                ? "bg-rose-600 animate-ping"
+                                : active
+                                ? "bg-[#E87A3E]"
+                                : "bg-[#C7B9AE]"
                             }`}
                           />
                           <span className="font-mono font-bold text-xs text-[#241C18]">
@@ -1278,6 +1379,11 @@ function MachineScorecardGrid({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {m.targetReachedLive && (
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-600 text-white">
+                              TARGET TERCAPAI
+                            </span>
+                          )}
                           {deltaInfo && (
                             <span
                               className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
@@ -1318,7 +1424,11 @@ function MachineScorecardGrid({
                             </div>
                             <div>
                               <div className="text-[#8E8075] text-[10px]">LIVE/SET</div>
-                              <div className="text-[#C85F27] font-semibold">
+                              <div
+                                className={`font-semibold ${
+                                  m.targetReachedLive ? "text-rose-700" : "text-[#C85F27]"
+                                }`}
+                              >
                                 {m.liveMeterEstimate !== null
                                   ? `${Math.round(m.liveMeterEstimate).toLocaleString("id-ID")}m`
                                   : "-"}
@@ -1350,7 +1460,7 @@ function MachineScorecardGrid({
                           <div className="w-full h-1.5 bg-[#E8DDD5] rounded-full overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
-                                m.diagnosticSeverity === "alert"
+                                m.targetReachedLive || m.diagnosticSeverity === "alert"
                                   ? "bg-rose-500"
                                   : "bg-[#E87A3E]"
                               }`}
@@ -1559,7 +1669,10 @@ function AddEmployeeModal({ isSaving, onClose, onSubmit }) {
 // ============================================================================
 function CompleteMoModal({ line, isSaving, onClose, onConfirm }) {
   const [form, setForm] = useState(() => ({
-    totalMeter: line.currentMeter ?? 0,
+    totalMeter:
+      line.metrics?.liveMeterEstimate !== null && line.metrics?.liveMeterEstimate !== undefined
+        ? Math.round(line.metrics.liveMeterEstimate)
+        : line.currentMeter ?? 0,
     finishedAtLocal: toDatetimeLocalValue(new Date().toISOString()),
     notes: line.notes || "MO selesai",
   }));
@@ -2111,10 +2224,10 @@ export default function CompositeCoreDashboard({
         activeMode: parsed?.activeMode === "24/5" ? "24/5" : "24/7",
         groups: {
           "24/7": Array.isArray(parsed?.groups?.["24/7"])
-            ? parsed.groups["24/7"]
+            ? parsed.groups["24/7"].map(normalizeGroupMembers)
             : base.groups["24/7"],
           "24/5": Array.isArray(parsed?.groups?.["24/5"])
-            ? parsed.groups["24/5"]
+            ? parsed.groups["24/5"].map(normalizeGroupMembers)
             : base.groups["24/5"],
         },
       };
@@ -2124,7 +2237,7 @@ export default function CompositeCoreDashboard({
   });
 
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [viewMode, setViewMode] = useState("scorecard"); // "scorecard" | "table"
+  const [viewMode, setViewMode] = useState("scorecard");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState("CONNECTING");
@@ -2137,6 +2250,7 @@ export default function CompositeCoreDashboard({
   const [showAddEmployeeModal, setShowAddEmployeeModal] = useState(false);
   const [newMoLineId, setNewMoLineId] = useState("M1-L1");
   const [toast, setToast] = useState(null);
+  const notifiedKeysRef = useRef(new Set());
 
   const showToast = useCallback((message, type = "ok") => {
     setToast({ message, type });
@@ -2165,7 +2279,7 @@ export default function CompositeCoreDashboard({
       const currentGroups = shiftState.groups[mode] || [];
       const targetGroup = currentGroups.find((g) => g.groupNo === groupNo);
       const nextGroups = currentGroups.map((g) =>
-        g.groupNo === groupNo ? { ...g, ...patch } : g
+        g.groupNo === groupNo ? normalizeGroupMembers({ ...g, ...patch }) : g
       );
       const nextState = {
         ...shiftState,
@@ -2173,7 +2287,7 @@ export default function CompositeCoreDashboard({
       };
       persistShiftState(nextState);
 
-      const merged = { ...(targetGroup || {}), ...patch };
+      const merged = normalizeGroupMembers({ ...(targetGroup || {}), ...patch });
       try {
         await supabase.from("shift_groups").upsert(
           [
@@ -2181,15 +2295,16 @@ export default function CompositeCoreDashboard({
               id: `${mode}-G${groupNo}`,
               mode,
               group_no: groupNo,
-              member_count: merged.memberCount ?? 1,
-              member_ids: merged.memberIds ?? [],
+              member_count: merged.memberCount,
+              member_ids: merged.members.map((m) => m.employeeId),
+              members_json: merged.members,
               updated_at: new Date().toISOString(),
             },
           ],
           { onConflict: "id" }
         );
       } catch {
-        // fallback ke localStorage jika tabel shift_groups belum ada
+        // fallback ke localStorage jika kolom/tabel belum siap
       }
     },
     [shiftState, persistShiftState]
@@ -2208,6 +2323,9 @@ export default function CompositeCoreDashboard({
   );
 
   useEffect(() => {
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
     const intervalId = window.setInterval(() => {
       setNowTick(Date.now());
     }, LIVE_TICK_MS);
@@ -2253,11 +2371,12 @@ export default function CompositeCoreDashboard({
               const m = row.mode === "24/5" ? "24/5" : "24/7";
               nextGroups[m] = nextGroups[m].map((g) =>
                 g.groupNo === row.group_no
-                  ? {
-                      ...g,
-                      memberCount: Number(row.member_count || g.memberCount || 1),
-                      memberIds: Array.isArray(row.member_ids) ? row.member_ids : [],
-                    }
+                  ? normalizeGroupMembers({
+                      groupNo: row.group_no,
+                      memberCount: row.member_count,
+                      members: Array.isArray(row.members_json) ? row.members_json : undefined,
+                      member_ids: Array.isArray(row.member_ids) ? row.member_ids : undefined,
+                    })
                   : g
               );
             }
@@ -2307,6 +2426,34 @@ export default function CompositeCoreDashboard({
     [lines, nowTick]
   );
 
+  const reachedTargetLines = useMemo(
+    () => enrichedLines.filter((r) => hasActiveMo(r) && r.metrics.targetReachedLive),
+    [enrichedLines]
+  );
+
+  // Pengingat otomatis (tanpa klik) ke HP operator saat meter live >= target
+  useEffect(() => {
+    if (!canEdit || reachedTargetLines.length === 0) return;
+
+    const newlyReached = reachedTargetLines.filter((r) => {
+      const key = `${r.id}:${r.moNumber}`;
+      if (notifiedKeysRef.current.has(key)) return false;
+      notifiedKeysRef.current.add(key);
+      return true;
+    });
+
+    if (newlyReached.length > 0) {
+      const summary = newlyReached
+        .map((r) => `${r.id} (${r.moNumber})`)
+        .join(", ");
+      triggerOperatorDeviceAlert(
+        "Target MO Tercapai — Segera Selesaikan",
+        `Meter live sudah mencapai/melebihi target pada ${summary}.`
+      );
+      showToast(`Target tercapai: ${summary} — segera diselesaikan.`, "error");
+    }
+  }, [canEdit, reachedTargetLines, showToast]);
+
   const kpis = useMemo(() => {
     const activeLines = enrichedLines.filter((r) => hasActiveMo(r));
     const sortedEtas = activeLines
@@ -2319,7 +2466,7 @@ export default function CompositeCoreDashboard({
       .sort((a, b) => a.eta - b.eta);
 
     const anomalyCount = enrichedLines.filter(
-      (r) => r.metrics.diagnosticSeverity === "alert"
+      (r) => r.metrics.diagnosticSeverity === "alert" || r.metrics.targetReachedLive
     ).length;
 
     return {
@@ -2333,7 +2480,7 @@ export default function CompositeCoreDashboard({
   const filteredLines = useMemo(() => {
     return enrichedLines.filter((r) => {
       if (machineFilter !== "ALL" && r.machine !== machineFilter) return false;
-      if (diagFilter === "ALERT" && r.metrics.diagnosticSeverity !== "alert")
+      if (diagFilter === "ALERT" && !(r.metrics.diagnosticSeverity === "alert" || r.metrics.targetReachedLive))
         return false;
       if (diagFilter === "EXTEND" && !r.extendEnabled) return false;
       if (searchQuery.trim()) {
@@ -2380,6 +2527,7 @@ export default function CompositeCoreDashboard({
     try {
       setSaving(true);
       await updateProductionLine(updated.id, mapUiLineToDbPayload(updated));
+      notifiedKeysRef.current.delete(`${updated.id}:${updated.moNumber}`);
       await loadLines({ silent: true });
       setEditingLine(null);
       showToast(`${updated.id} terkunci & tersimpan di Supabase.`);
@@ -2480,6 +2628,7 @@ export default function CompositeCoreDashboard({
         }
       }
 
+      notifiedKeysRef.current.delete(`${line.id}:${line.moNumber}`);
       await loadLines({ silent: true });
       setCompletingLine(null);
       showToast(`MO ${labelMo} tamat & masuk arsip.`);
@@ -2531,6 +2680,7 @@ export default function CompositeCoreDashboard({
         extend_reason: notes || `MO ${moNumber.trim()} dimulai`,
       });
 
+      notifiedKeysRef.current.delete(`${lineCode}:${moNumber.trim()}`);
       await loadLines({ silent: true });
       setShowNewMoModal(false);
       showToast(`MO ${moNumber} mengunci slot ${lineCode}.`);
@@ -2750,6 +2900,43 @@ export default function CompositeCoreDashboard({
       )}
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* BANNER PERINGATAN OTOMATIS SAAT METER LIVE >= TARGET */}
+        {reachedTargetLines.length > 0 && (
+          <section className="rounded-2xl border-2 border-rose-500 bg-rose-50 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-600 text-white shrink-0 animate-pulse">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-black uppercase text-rose-800">
+                  Target Meter Live Tercapai — Segera Selesaikan
+                </div>
+                <div className="text-xs font-mono text-rose-700 mt-0.5">
+                  {reachedTargetLines
+                    .map(
+                      (r) =>
+                        `${r.id} (${r.moNumber}): ${Math.round(
+                          r.metrics.liveMeterEstimate || 0
+                        ).toLocaleString("id-ID")}m / ${r.metrics.finalTargetMeter.toLocaleString(
+                          "id-ID"
+                        )}m`
+                    )
+                    .join(" • ")}
+                </div>
+              </div>
+            </div>
+            {canEdit && (
+              <button
+                onClick={() => handleOpenCompleteMoModal(reachedTargetLines[0])}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shrink-0"
+              >
+                <CheckSquare className="w-4 h-4" />
+                Selesaikan {reachedTargetLines[0].id}
+              </button>
+            )}
+          </section>
+        )}
+
         {/* KPI STRIP */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-white border border-[#E8DDD5] rounded-2xl p-5 shadow-xs">
@@ -2812,7 +2999,7 @@ export default function CompositeCoreDashboard({
               {kpis.anomalyCount} FLAG
             </div>
             <p className="text-xs text-[#8E8075] mt-1">
-              Variansi ≥12% butuh inspeksi cepat
+              Variansi ≥12% / target tercapai
             </p>
           </div>
         </section>
@@ -2937,7 +3124,10 @@ export default function CompositeCoreDashboard({
                         : null;
 
                     return (
-                      <tr key={row.id} className="hover:bg-[#FDF2EC]/60">
+                      <tr
+                        key={row.id}
+                        className={m.targetReachedLive ? "bg-rose-50/70" : "hover:bg-[#FDF2EC]/60"}
+                      >
                         <td className="py-3 px-3 whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span className="font-mono font-bold text-[#241C18]">{row.id}</span>
@@ -2955,7 +3145,11 @@ export default function CompositeCoreDashboard({
                           <div className="flex items-center gap-1.5">
                             <span
                               className={`w-2 h-2 rounded-full ${
-                                active ? "bg-[#E87A3E]" : "bg-[#C7B9AE]"
+                                m.targetReachedLive
+                                  ? "bg-rose-600 animate-ping"
+                                  : active
+                                  ? "bg-[#E87A3E]"
+                                  : "bg-[#C7B9AE]"
                               }`}
                             />
                             <span className="font-mono font-medium">{statusLabel}</span>
@@ -2992,7 +3186,11 @@ export default function CompositeCoreDashboard({
                         <td className="py-3 px-3 whitespace-nowrap font-mono">
                           {active && m.liveMeterEstimate !== null ? (
                             <>
-                              <div className="font-semibold text-[#C85F27]">
+                              <div
+                                className={`font-semibold ${
+                                  m.targetReachedLive ? "text-rose-700" : "text-[#C85F27]"
+                                }`}
+                              >
                                 {Math.round(m.liveMeterEstimate).toLocaleString("id-ID")} m
                               </div>
                               <div className="text-[11px] text-[#8E8075]">
@@ -3073,20 +3271,27 @@ export default function CompositeCoreDashboard({
                             <span className="text-[#9C8E83]">-</span>
                           )}
                         </td>
-                        <td className="py-3 px-3 max-w-[210px]">
-                          <span
-                            className={`inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-mono font-bold ${
-                              m.diagnosticSeverity === "alert"
-                                ? "bg-rose-100 text-rose-700"
-                                : m.diagnosticSeverity === "warn"
-                                ? "bg-amber-100 text-amber-800"
-                                : active
-                                ? "bg-[#FDF2EC] text-[#C85F27]"
-                                : "bg-[#EFE6DF] text-[#7B6D62]"
-                            }`}
-                          >
-                            {active ? m.diagnosticLabel : "STANDBY"}
-                          </span>
+                        <td className="py-3 px-3 max-w-[210px] space-y-1">
+                          {m.targetReachedLive && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold bg-rose-600 text-white">
+                              TARGET TERCAPAI
+                            </span>
+                          )}
+                          <div>
+                            <span
+                              className={`inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-mono font-bold ${
+                                m.diagnosticSeverity === "alert"
+                                  ? "bg-rose-100 text-rose-700"
+                                  : m.diagnosticSeverity === "warn"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : active
+                                  ? "bg-[#FDF2EC] text-[#C85F27]"
+                                  : "bg-[#EFE6DF] text-[#7B6D62]"
+                              }`}
+                            >
+                              {active ? m.diagnosticLabel : "STANDBY"}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap space-x-1">
                           {canEdit ? (
