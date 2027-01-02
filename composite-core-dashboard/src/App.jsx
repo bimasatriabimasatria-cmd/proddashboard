@@ -103,10 +103,6 @@ export default function App() {
             </div>
           </div>
 
-          <p className="text-xs text-[#6E6056]">
-            Gunakan akun Supabase Auth (Bos = viewer, Operator = operator).
-          </p>
-
           <div className="space-y-3">
             <div>
               <label className="block text-xs font-semibold text-[#5B4F46] mb-1">
